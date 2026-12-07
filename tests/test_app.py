@@ -252,3 +252,13 @@ def test_missing_secret_fails_closed(monkeypatch):
     monkeypatch.delenv("BAEL_SECRET_KEY", raising=False)
     with pytest.raises(RuntimeError, match="BAEL_SECRET_KEY"):
         backend.create_app({"DATABASE": "/tmp/bael-no-secret.sqlite3"})
+
+
+def test_logout_prevents_publishing(client):
+    token = log_in(client)
+    response = client.post("/api/logout", json={"csrf": token})
+    assert response.status_code == 200
+    new_token = csrf(client)
+    response = client.post("/api/recipes", json=recipe_data(new_token))
+    assert response.status_code in (401, 403)
+    assert client.get("/api/recipes").get_json() == {"recipes": []}
