@@ -1,0 +1,650 @@
+"""Bael recipe website backend. See README.md for deployment configuration."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import datetime
+import html
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import ssl
+import time
+from datetime import timedelta
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+from flask import Flask, jsonify, request, send_from_directory, session
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash
+
+BASE_DIR = Path(__file__).resolve().parent
+MAX_REQUEST_BYTES = 32 * 1024
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_URL_LENGTH = 2048
+MAX_REDIRECTS = 4
+SESSION_IMPORT_LIMIT = 50
+IMPORT_RATE_LIMIT = 5
+IMPORT_RATE_WINDOW = 10 * 60
+SESSION_IMPORT_TTL = 7 * 24 * 60 * 60
+MAX_TEXT = 300
+
+
+def _utc_now() -> int:
+    return int(time.time())
+
+
+class _ClosingConnection(sqlite3.Connection):
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
+def _db_connect(db_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=8, factory=_ClosingConnection)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _init_db(db_path: str) -> None:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    with _db_connect(db_path) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS recipes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                ingredients_json TEXT NOT NULL,
+                steps_json TEXT NOT NULL,
+                source_url TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS session_imports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                recipe_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS session_imports_session_created
+                ON session_imports(session_id, created_at);
+            CREATE TABLE IF NOT EXISTS import_attempts (
+                session_id TEXT PRIMARY KEY,
+                window_start INTEGER NOT NULL,
+                count INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                remote_key TEXT PRIMARY KEY,
+                window_start INTEGER NOT NULL,
+                count INTEGER NOT NULL
+            );
+        """)
+
+
+def _public_ip_for(host: str, port: int) -> str:
+    """Resolve once and only connect to a pinned globally-routable address."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("That website could not be resolved safely.") from exc
+    addresses: list[str] = []
+    for info in infos:
+        raw = info[4][0].split("%", 1)[0]
+        try:
+            address = ipaddress.ip_address(raw)
+        except ValueError:
+            raise ValueError("That website resolved to an invalid address.")
+        if not address.is_global:
+            raise ValueError("That website resolves to a private or otherwise restricted network.")
+        if raw not in addresses:
+            addresses.append(raw)
+    if not addresses:
+        raise ValueError("That website has no usable public address.")
+    return addresses[0]
+
+
+def _validated_source_url(value: object) -> tuple[str, str, int, str]:
+    if not isinstance(value, str) or not value or len(value) > MAX_URL_LENGTH:
+        raise ValueError("Enter a valid recipe page URL (up to 2,048 characters).")
+    if any(ord(char) < 0x20 or ord(char) == 0x7f for char in value):
+        raise ValueError("Recipe URLs must not contain control characters.")
+    try:
+        parts = urlsplit(value.strip())
+        scheme = parts.scheme.lower()
+        host = parts.hostname
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Enter a valid recipe page URL.") from exc
+    if scheme not in ("http", "https") or not host:
+        raise ValueError("Recipe URLs must use http or https and include a host.")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Recipe URLs must not contain a username or password.")
+    try:
+        host = host.rstrip(".").encode("idna").decode("ascii").lower()
+    except (UnicodeError, AttributeError) as exc:
+        raise ValueError("That website hostname is not valid.") from exc
+    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith((".localhost", ".local", ".internal", ".test")):
+        raise ValueError("Local and internal websites cannot be imported.")
+    port = port if port is not None else (443 if scheme == "https" else 80)
+    if port not in (80, 443) or (scheme == "https" and port != 443) or (scheme == "http" and port != 80):
+        raise ValueError("Only standard web ports (80 and 443) are supported.")
+    # Reject IPv6 zone identifiers and malformed authorities; URL hostname strips brackets.
+    if "%" in host:
+        raise ValueError("That website hostname is not valid.")
+    path = parts.path or "/"
+    target = urlunsplit(("", "", path, parts.query, ""))
+    netloc = f"[{host}]" if ":" in host else host
+    canonical = urlunsplit((scheme, netloc, path, parts.query, ""))
+    return canonical, host, port, target
+
+
+def _pinned_get(url: str, timeout: float = 8.0) -> tuple[int, dict[str, str], bytes]:
+    canonical, host, port, target = _validated_source_url(url)
+    pinned_ip = _public_ip_for(host, port)
+    raw_sock = None
+    conn = None
+    try:
+        raw_sock = socket.create_connection((pinned_ip, port), timeout=timeout)
+        raw_sock.settimeout(timeout)
+        if canonical.startswith("https:"):
+            # The socket connects to the pinned IP, but TLS SNI and certificate checks use host.
+            context = ssl.create_default_context()
+            secure_sock = context.wrap_socket(raw_sock, server_hostname=host)
+            raw_sock = None
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            conn.sock = secure_sock
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            conn.sock = raw_sock
+            raw_sock = None
+        conn.request("GET", target, headers={
+            "Host": f"[{host}]" if ":" in host else (f"{host}:{port}" if port not in (80, 443) else host),
+            "User-Agent": "BaelRecipeImporter/1.0 (+recipe JSON-LD)",
+            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            "Accept-Encoding": "identity",
+            "Connection": "close",
+        })
+        response = conn.getresponse()
+        headers = {k.lower(): v for k, v in response.getheaders()}
+        length = headers.get("content-length")
+        if length:
+            try:
+                if int(length) > MAX_SOURCE_BYTES:
+                    raise ValueError("The recipe page is too large to import (maximum 2 MB).")
+            except ValueError as exc:
+                if "too large" in str(exc):
+                    raise
+                raise ValueError("The recipe page returned an invalid content length.") from exc
+        if headers.get("content-encoding", "identity").lower() not in ("", "identity"):
+            raise ValueError("The recipe page used an unsupported compressed response.")
+        body = response.read(MAX_SOURCE_BYTES + 1)
+        if len(body) > MAX_SOURCE_BYTES:
+            raise ValueError("The recipe page is too large to import (maximum 2 MB).")
+        return response.status, headers, body
+    except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError) as exc:
+        raise ValueError("Bael could not safely retrieve that recipe page. Check the link and try again.") from exc
+    finally:
+        if conn is not None:
+            conn.close()
+        if raw_sock is not None:
+            raw_sock.close()
+
+
+class _JSONLDParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.in_jsonld = False
+        self.parts: list[str] = []
+        self.documents: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "script":
+            attrs = {k.lower(): (v or "") for k, v in attrs}
+            self.in_jsonld = "ld+json" in attrs.get("type", "").lower()
+            if self.in_jsonld:
+                self.parts = []
+
+    def handle_data(self, data):
+        if self.in_jsonld:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "script" and self.in_jsonld:
+            self.documents.append("".join(self.parts))
+            self.parts = []
+            self.in_jsonld = False
+
+
+def _plain(value: object, limit: int = MAX_TEXT) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = html.unescape(re.sub(r"<[^>]*>", " ", value))
+    value = re.sub(r"\s+", " ", value).strip()
+    return value[:limit]
+
+
+def _is_recipe_type(value: object) -> bool:
+    types = value if isinstance(value, list) else [value]
+    return any(isinstance(t, str) and t.rsplit("/", 1)[-1].rsplit(":", 1)[-1].lower() == "recipe" for t in types)
+
+
+def _instruction_text(value: object) -> list[str]:
+    result: list[str] = []
+    if isinstance(value, str):
+        text = _plain(value)
+        if text:
+            result.append(text)
+    elif isinstance(value, list):
+        for item in value:
+            result.extend(_instruction_text(item))
+            if len(result) >= 50:
+                break
+    elif isinstance(value, dict):
+        if _is_recipe_type(value.get("@type")) and value.get("recipeInstructions") is not None:
+            result.extend(_instruction_text(value["recipeInstructions"]))
+        elif value.get("text") is not None:
+            result.extend(_instruction_text(value["text"]))
+        elif value.get("itemListElement") is not None:
+            result.extend(_instruction_text(value["itemListElement"]))
+        elif value.get("name") is not None:
+            result.extend(_instruction_text(value["name"]))
+    return result[:50]
+
+
+def _recipe_objects(value: object):
+    if isinstance(value, list):
+        for item in value:
+            yield from _recipe_objects(item)
+    elif isinstance(value, dict):
+        if _is_recipe_type(value.get("@type")):
+            yield value
+        if "@graph" in value:
+            yield from _recipe_objects(value["@graph"])
+        if "mainEntity" in value:
+            yield from _recipe_objects(value["mainEntity"])
+
+
+def _extract_recipe(source_url: str, body: bytes, content_type: str) -> dict:
+    if content_type and not any(t in content_type.lower() for t in ("text/html", "application/xhtml+xml", "text/plain")):
+        raise ValueError("That link did not return an HTML recipe page.")
+    try:
+        text = body.decode("utf-8-sig", errors="replace")
+    except Exception as exc:
+        raise ValueError("The recipe page could not be read as text.") from exc
+    parser = _JSONLDParser()
+    try:
+        parser.feed(text)
+    except Exception:
+        pass
+    for document in parser.documents:
+        try:
+            parsed = json.loads(document.strip().removeprefix("<!--").removesuffix("-->"))
+            for item in _recipe_objects(parsed):
+                title = _plain(item.get("name"), 100)
+                if not title:
+                    continue
+                ingredients_raw = item.get("recipeIngredient", item.get("ingredients", []))
+                ingredients = [_plain(i) for i in ingredients_raw] if isinstance(ingredients_raw, list) else []
+                ingredients = [i for i in ingredients if i][:50]
+                steps = _instruction_text(item.get("recipeInstructions", []))
+                steps = [s for s in steps if s][:50]
+                if ingredients and steps:
+                    return {
+                        "title": title,
+                        "description": _plain(item.get("description", ""), 500),
+                        "ingredients": ingredients,
+                        "steps": steps,
+                        "source_url": source_url,
+                    }
+        except (json.JSONDecodeError, TypeError, RecursionError):
+            # Treat adversarially deep JSON-LD as an unusable page, not a 500.
+            continue
+    raise ValueError("No complete Recipe JSON-LD was found. Try another recipe page or enter it manually.")
+
+
+def _validate_recipe_fields(data: object, include_source: bool = True) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("Send recipe details as a JSON object.")
+
+    def bounded_text(value: object, label: str, limit: int, required: bool = True) -> str:
+        if value is None and not required:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError(f"{label} must be text.")
+        clean = _plain(value, MAX_REQUEST_BYTES)
+        if len(clean) > limit:
+            raise ValueError(f"{label} must be no more than {limit} characters.")
+        if required and not clean:
+            raise ValueError(f"{label} is required.")
+        return clean
+
+    title = bounded_text(data.get("title"), "Recipe title (maximum 100 characters)", 100)
+    description = bounded_text(data.get("description", ""), "Description (maximum 500 characters)", 500, required=False)
+    ingredients, steps = data.get("ingredients"), data.get("steps")
+    if not isinstance(ingredients, list) or not 1 <= len(ingredients) <= 50:
+        raise ValueError("Add between 1 and 50 ingredients.")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 50:
+        raise ValueError("Add between 1 and 50 method steps.")
+    clean_ingredients, clean_steps = [], []
+    for label, values, output in (("Ingredient", ingredients, clean_ingredients), ("Step", steps, clean_steps)):
+        for value in values:
+            output.append(bounded_text(value, f"Each {label} (maximum 300 characters)", MAX_TEXT))
+    source = ""
+    if include_source:
+        source_value = data.get("source_url", "")
+        if source_value:
+            if not isinstance(source_value, str) or len(source_value) > MAX_URL_LENGTH:
+                raise ValueError("Source URL must be an http or https link up to 2,048 characters.")
+            if any(ord(char) < 0x20 or ord(char) == 0x7f for char in source_value):
+                raise ValueError("Source URL must not contain control characters.")
+            try:
+                parts = urlsplit(source_value.strip())
+                port = parts.port
+                scheme = parts.scheme.lower()
+                if (scheme not in ("http", "https") or not parts.hostname or
+                    parts.username is not None or parts.password is not None or
+                    port not in (None, 80, 443) or
+                    (scheme == "https" and port == 80) or (scheme == "http" and port == 443)):
+                    raise ValueError
+            except ValueError as exc:
+                raise ValueError("Source URL must be a valid http or https link without credentials, on a standard port.") from exc
+            source = source_value.strip()
+    return {"title": title, "description": description, "ingredients": clean_ingredients, "steps": clean_steps, "source_url": source}
+
+
+def _recipe_public(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"], "title": row["title"], "description": row["description"],
+        "ingredients": json.loads(row["ingredients_json"]), "steps": json.loads(row["steps_json"]),
+        "source_url": row["source_url"], "created_at": row["created_at"],
+    }
+
+
+def create_app(config: dict | None = None) -> Flask:
+    app = Flask(__name__, static_folder=None)
+    secret = os.environ.get("BAEL_SECRET_KEY")
+    if config and config.get("SECRET_KEY"):
+        secret = config["SECRET_KEY"]
+    if not secret or len(secret) < 32:
+        raise RuntimeError("Set BAEL_SECRET_KEY to a random secret of at least 32 characters.")
+    try:
+        proxy_hops = int(os.environ.get("BAEL_TRUSTED_PROXY_HOPS", "0"))
+    except ValueError as exc:
+        raise RuntimeError("BAEL_TRUSTED_PROXY_HOPS must be an integer from 0 to 5.") from exc
+    app.config.update(
+        SECRET_KEY=secret,
+        DATABASE=os.environ.get("BAEL_DATABASE", str(BASE_DIR / "bael.sqlite3")),
+        STATIC_DIR=os.environ.get("BAEL_STATIC_DIR", str(BASE_DIR / "static")),
+        ADMIN_PASSWORD=os.environ.get("BAEL_ADMIN_PASSWORD"),
+        ADMIN_PASSWORD_HASH=os.environ.get("BAEL_ADMIN_PASSWORD_HASH"),
+        TRUSTED_PROXY_HOPS=proxy_hops,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SECURE=os.environ.get("BAEL_COOKIE_SECURE", "1").lower() not in ("0", "false", "no"),
+        SESSION_COOKIE_SAMESITE="Lax",
+        PERMANENT_SESSION_LIFETIME=timedelta(seconds=SESSION_IMPORT_TTL),
+        MAX_CONTENT_LENGTH=MAX_REQUEST_BYTES,
+        JSON_SORT_KEYS=False,
+    )
+    if config:
+        app.config.update(config)
+    proxy_hops = app.config["TRUSTED_PROXY_HOPS"]
+    if isinstance(proxy_hops, bool) or not isinstance(proxy_hops, int) or not 0 <= proxy_hops <= 5:
+        raise RuntimeError("TRUSTED_PROXY_HOPS must be an integer from 0 to 5.")
+    if proxy_hops:
+        # Only trust X-Forwarded-For when the deployment explicitly states the
+        # exact number of trusted proxies. Keep host/proto headers untrusted.
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_hops)
+    _init_db(app.config["DATABASE"])
+
+    def db_conn():
+        return _db_connect(app.config["DATABASE"])
+
+    def ensure_session():
+        if not session.get("sid"):
+            session["sid"] = secrets.token_urlsafe(32)
+        if not session.get("csrf"):
+            session["csrf"] = secrets.token_urlsafe(32)
+        session.permanent = True
+        return session["sid"], session["csrf"]
+
+    def json_body() -> dict:
+        if not request.is_json:
+            raise ValueError("Send a JSON request body with Content-Type: application/json.")
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ValueError("Send a valid JSON object.")
+        return data
+
+    def check_csrf(data: dict) -> bool:
+        expected = session.get("csrf")
+        supplied = data.get("csrf")
+        return isinstance(expected, str) and isinstance(supplied, str) and hmac.compare_digest(expected, supplied)
+
+    def is_admin() -> bool:
+        return bool(session.get("admin") is True)
+
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.errorhandler(413)
+    def too_large(_error):
+        return jsonify(error="Request body is too large (maximum 32 KB)."), 413
+
+    @app.errorhandler(404)
+    def not_found(_error):
+        if request.path.startswith("/api/"):
+            return jsonify(error="Not found."), 404
+        return "Not found", 404
+
+    @app.get("/")
+    def index():
+        return send_from_directory(app.config["STATIC_DIR"], "index.html")
+
+    @app.get("/api/recipes")
+    def list_recipes():
+        with db_conn() as db:
+            rows = db.execute("SELECT * FROM recipes ORDER BY created_at DESC, id DESC").fetchall()
+        return jsonify(recipes=[_recipe_public(r) for r in rows])
+
+    @app.get("/api/recipes/<int:recipe_id>")
+    def get_recipe(recipe_id: int):
+        with db_conn() as db:
+            row = db.execute("SELECT * FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+        if row is None:
+            return jsonify(error="Recipe not found."), 404
+        return jsonify(recipe=_recipe_public(row))
+
+    @app.get("/api/session")
+    def get_session():
+        _sid, csrf = ensure_session()
+        return jsonify(authenticated=is_admin(), csrf=csrf)
+
+    @app.post("/api/login")
+    def login():
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Your security token is missing or expired. Refresh and try again."), 400
+        now = _utc_now()
+        remote = request.remote_addr or "unknown"
+        remote_key = hashlib.sha256(remote.encode("utf-8", "replace")).hexdigest()
+        with db_conn() as db:
+            db.execute("DELETE FROM login_attempts WHERE window_start < ?", (now - 15 * 60,))
+            row = db.execute("SELECT window_start,count FROM login_attempts WHERE remote_key=?", (remote_key,)).fetchone()
+            if row and now - row["window_start"] < 15 * 60 and row["count"] >= 5:
+                return jsonify(error="Too many sign-in attempts. Please wait 15 minutes and try again."), 429
+            password = data.get("password")
+            configured_hash = app.config.get("ADMIN_PASSWORD_HASH")
+            configured_password = app.config.get("ADMIN_PASSWORD")
+            ok = False
+            if isinstance(password, str):
+                if configured_hash:
+                    try:
+                        ok = check_password_hash(configured_hash, password)
+                    except (ValueError, TypeError):
+                        ok = False
+                elif isinstance(configured_password, str) and configured_password:
+                    ok = hmac.compare_digest(password.encode("utf-8"), configured_password.encode("utf-8"))
+            if not (configured_hash or configured_password):
+                return jsonify(error="Admin sign-in is not configured on this server."), 503
+            if not ok:
+                if row and now - row["window_start"] < 15 * 60:
+                    db.execute("UPDATE login_attempts SET count=count+1 WHERE remote_key=?", (remote_key,))
+                else:
+                    db.execute("INSERT OR REPLACE INTO login_attempts(remote_key,window_start,count) VALUES(?,?,1)", (remote_key, now))
+                return jsonify(error="Incorrect password."), 401
+            db.execute("DELETE FROM login_attempts WHERE remote_key=?", (remote_key,))
+        # Keep this browser's private imports while rotating the CSRF token.
+        # The signed cookie itself receives the new admin state; old cookies do not.
+        old_sid = session.get("sid")
+        session.clear()
+        if old_sid:
+            session["sid"] = old_sid
+        ensure_session()
+        session["admin"] = True
+        return jsonify(authenticated=True, csrf=session["csrf"])
+
+    @app.post("/api/logout")
+    def logout():
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Your security token is missing or expired. Refresh and try again."), 400
+        old_sid = session.get("sid")
+        session.clear()
+        if old_sid:
+            session["sid"] = old_sid
+        ensure_session()
+        return jsonify(authenticated=False, csrf=session["csrf"])
+
+    @app.post("/api/import")
+    def import_recipe():
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Your security token is missing or expired. Refresh and try again."), 400
+        sid, _csrf = ensure_session()
+        now = _utc_now()
+        with db_conn() as db:
+            db.execute("DELETE FROM session_imports WHERE created_at < ?", (now - SESSION_IMPORT_TTL,))
+            db.execute("DELETE FROM import_attempts WHERE window_start < ?", (now - IMPORT_RATE_WINDOW,))
+            attempt = db.execute("SELECT window_start,count FROM import_attempts WHERE session_id=?", (sid,)).fetchone()
+            if attempt and now - attempt["window_start"] < IMPORT_RATE_WINDOW and attempt["count"] >= IMPORT_RATE_LIMIT:
+                return jsonify(error="Import limit reached. Please wait a few minutes before trying another recipe."), 429
+            if attempt and now - attempt["window_start"] < IMPORT_RATE_WINDOW:
+                db.execute("UPDATE import_attempts SET count=count+1 WHERE session_id=?", (sid,))
+            else:
+                db.execute("INSERT OR REPLACE INTO import_attempts(session_id,window_start,count) VALUES(?,?,1)", (sid, now))
+        try:
+            original, _host, _port, _target = _validated_source_url(data.get("url"))
+            current = original
+            body = None
+            content_type = ""
+            for hop in range(MAX_REDIRECTS + 1):
+                status, headers, response_body = _pinned_get(current)
+                if status in (301, 302, 303, 307, 308):
+                    location = headers.get("location")
+                    if not location:
+                        raise ValueError("The recipe website returned an incomplete redirect.")
+                    if hop >= MAX_REDIRECTS:
+                        raise ValueError("The recipe link redirected too many times.")
+                    next_url = urljoin(current, location)
+                    next_canonical, *_ = _validated_source_url(next_url)
+                    if current.startswith("https:") and next_canonical.startswith("http:"):
+                        raise ValueError("The recipe link tried to redirect to an insecure connection.")
+                    current = next_canonical
+                    continue
+                if status < 200 or status >= 300:
+                    raise ValueError(f"The recipe website returned HTTP {status}; try another recipe page.")
+                body, content_type = response_body, headers.get("content-type", "")
+                break
+            if body is None:
+                raise ValueError("The recipe page could not be fetched.")
+            recipe = _extract_recipe(original, body, content_type)
+            with db_conn() as db:
+                count = db.execute("SELECT COUNT(*) FROM session_imports WHERE session_id=? AND created_at>=?", (sid, now - SESSION_IMPORT_TTL)).fetchone()[0]
+                if count >= SESSION_IMPORT_LIMIT:
+                    return jsonify(error="This browser session has reached its 50 saved imports. Start a new session to continue."), 429
+                db.execute("INSERT INTO session_imports(session_id,recipe_json,created_at) VALUES(?,?,?)", (sid, json.dumps(recipe, ensure_ascii=False), now))
+            return jsonify(recipe=recipe), 200
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 422
+
+    @app.get("/api/imports")
+    def list_session_imports():
+        sid = session.get("sid")
+        if not sid:
+            return jsonify(recipes=[])
+        cutoff = _utc_now() - SESSION_IMPORT_TTL
+        with db_conn() as db:
+            rows = db.execute("SELECT recipe_json FROM session_imports WHERE session_id=? AND created_at>=? ORDER BY id DESC", (sid, cutoff)).fetchall()
+        return jsonify(recipes=[json.loads(r["recipe_json"]) for r in rows])
+
+    @app.post("/api/recipes")
+    def publish_recipe():
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Your security token is missing or expired. Refresh and try again."), 400
+        if not is_admin():
+            return jsonify(error="Admin sign-in is required."), 401
+        try:
+            recipe = _validate_recipe_fields(data)
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 422
+        created_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        with db_conn() as db:
+            cur = db.execute("INSERT INTO recipes(title,description,ingredients_json,steps_json,source_url,created_at) VALUES(?,?,?,?,?,?)", (
+                recipe["title"], recipe["description"], json.dumps(recipe["ingredients"], ensure_ascii=False), json.dumps(recipe["steps"], ensure_ascii=False), recipe["source_url"], created_at,
+            ))
+            row = db.execute("SELECT * FROM recipes WHERE id=?", (cur.lastrowid,)).fetchone()
+        return jsonify(recipe=_recipe_public(row)), 201
+
+    @app.delete("/api/recipes/<int:recipe_id>")
+    def delete_recipe(recipe_id: int):
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Your security token is missing or expired. Refresh and try again."), 400
+        if not is_admin():
+            return jsonify(error="Admin sign-in is required."), 401
+        with db_conn() as db:
+            cur = db.execute("DELETE FROM recipes WHERE id=?", (recipe_id,))
+        if cur.rowcount == 0:
+            return jsonify(error="Recipe not found."), 404
+        return jsonify(deleted=True, id=recipe_id)
+
+    return app
+
+
+# WSGI entry point; deliberately fails closed if the deployment secret is unset.
+app = create_app()
+
+if __name__ == "__main__":
+    app.run(host=os.environ.get("BAEL_HOST", "127.0.0.1"), port=int(os.environ.get("BAEL_PORT", "8000")), debug=False)
