@@ -29,8 +29,8 @@
 <figure class="heat-lab">
 <div class="heat-screen" id="heat-screen">
 <svg class="heat-art" viewBox="0 0 660 500" role="img" aria-labelledby="heat-title heat-desc">
-<title id="heat-title">Heat contours around the Bael logo</title>
-<desc id="heat-desc">Illustrative motion graphic. Curved heat-map lines move behind the golden Bael mark. This is not measured data.</desc>
+<title id="heat-title">Heat spreading from a hot point</title>
+<desc id="heat-desc">Illustrative motion graphic. Curved lines spread around a bright centre like contours on a heat map. This is not measured data.</desc>
 <defs>
  <pattern id="heat-grid" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0v38" stroke="#e5a56b" stroke-opacity=".16" fill="none"/></pattern>
  <radialGradient id="heat-field" cx="50%" cy="52%" r="51%"><stop stop-color="#ffd89c"/><stop offset=".16" stop-color="#cb7443"/><stop offset=".39" stop-color="#a74628" stop-opacity=".75"/><stop offset=".72" stop-color="#693016" stop-opacity=".53"/><stop offset="1" stop-color="#271912" stop-opacity="0"/></radialGradient>
@@ -45,7 +45,9 @@
 <g fill="none" stroke="#ffd99e" stroke-opacity=".68" stroke-width="1.3">
 <path d="M38 54h18M47 45v18M604 406h18M613 397v18"/>
 </g>
-<image class="heat-logo" href="/assets/bael-mark.svg" x="170" y="130" width="320" height="228"/>
+<g fill="#ffe6b9">
+<circle cx="329" cy="255" r="4"/><path d="M329 244v-7m0 36v-7m-11-11h-7m36 0h-7" stroke="#ffe6b9" stroke-width="1.2"/>
+</g>
 </svg>
 <div class="heat-caption"><span>Heat in motion</span><span>Illustration</span></div>
 </div>

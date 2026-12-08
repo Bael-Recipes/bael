@@ -461,7 +461,9 @@ def test_brand_mark_loads_across_public_views(client):
         assert page.status_code == (404 if path.endswith("9999") else 200)
         assert b'href="/assets/bael-mark.svg"' in page.data
     landing = client.get("/")
-    assert b'<image class="heat-logo" href="/assets/bael-mark.svg"' in landing.data
+    animation = landing.data.split(b'<svg class="heat-art"', 1)[1].split(b"</svg>", 1)[0]
+    assert b"bael-mark.svg" not in animation
+    assert landing.data.count(b'src="/assets/bael-mark.svg"') == 2
     logo = client.get("/assets/bael-mark.svg")
     assert logo.status_code == 200
     assert logo.mimetype == "image/svg+xml"
