@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Bael is a recipe collection for food students and curious cooks. Cook from the method, then explore the science behind it.">
-<meta name="theme-color" content="#10101d">
+<meta name="theme-color" content="#211712">
 <title>Bael | Cook it. Know why.</title>
+<link rel="icon" type="image/svg+xml" href="/assets/bael-mark.svg">
 <link rel="stylesheet" href="/assets/bael.css">
 <link rel="stylesheet" href="/assets/landing.css">
 <script src="/assets/landing.js" defer></script>
@@ -13,7 +14,7 @@
 <body class="landing">
 <a class="skip" href="#main">Skip to content</a>
 <header class="landing-header"><div class="shell masthead">
-<a class="wordmark" href="/" aria-label="Bael home">bael<span>.</span></a>
+<a class="wordmark" href="/" aria-label="Bael home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a>
 <nav aria-label="Main navigation"><a href="/recipes">Recipes</a><a href="#how-it-works">How it works</a></nav>
 <a class="subtle mast-admin" href="/recipes#adminPanel">Admin</a>
 </div></header>
@@ -28,23 +29,23 @@
 <figure class="heat-lab">
 <div class="heat-screen" id="heat-screen">
 <svg class="heat-art" viewBox="0 0 660 500" role="img" aria-labelledby="heat-title heat-desc">
-<title id="heat-title">Heat spreading from a hot point</title>
-<desc id="heat-desc">Illustrative motion graphic. Curved lines spread around a bright centre like contours on a heat map. This is not measured data.</desc>
+<title id="heat-title">Heat contours around the Bael logo</title>
+<desc id="heat-desc">Illustrative motion graphic. Curved heat-map lines move behind the golden Bael mark. This is not measured data.</desc>
 <defs>
- <pattern id="heat-grid" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0v38" stroke="#9eaae5" stroke-opacity=".16" fill="none"/></pattern>
- <radialGradient id="heat-field" cx="50%" cy="52%" r="51%"><stop stop-color="#ffe1a9"/><stop offset=".16" stop-color="#ff8d57"/><stop offset=".39" stop-color="#e45b55" stop-opacity=".75"/><stop offset=".72" stop-color="#5b46b1" stop-opacity=".53"/><stop offset="1" stop-color="#17192e" stop-opacity="0"/></radialGradient>
- <linearGradient id="heat-line" x1="0" y1="1" x2="1" y2="0" gradientUnits="objectBoundingBox"><stop stop-color="#7773e4"/><stop offset=".36" stop-color="#d99ae8"/><stop offset=".7" stop-color="#ff946c"/><stop offset="1" stop-color="#ffda98"/></linearGradient>
+ <pattern id="heat-grid" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0v38" stroke="#e5a56b" stroke-opacity=".16" fill="none"/></pattern>
+ <radialGradient id="heat-field" cx="50%" cy="52%" r="51%"><stop stop-color="#ffd89c"/><stop offset=".16" stop-color="#cb7443"/><stop offset=".39" stop-color="#a74628" stop-opacity=".75"/><stop offset=".72" stop-color="#693016" stop-opacity=".53"/><stop offset="1" stop-color="#271912" stop-opacity="0"/></radialGradient>
+ <linearGradient id="heat-line" x1="0" y1="1" x2="1" y2="0" gradientUnits="objectBoundingBox"><stop stop-color="#965e3b"/><stop offset=".36" stop-color="#d18a51"/><stop offset=".7" stop-color="#f4af64"/><stop offset="1" stop-color="#ffdfaa"/></linearGradient>
 </defs>
 <rect width="660" height="500" fill="url(#heat-grid)"/>
-<path d="M330 24v452M28 250h604" stroke="#afb4e6" stroke-opacity=".45" stroke-dasharray="3 8"/>
+<path d="M330 24v452M28 250h604" stroke="#dfa96f" stroke-opacity=".45" stroke-dasharray="3 8"/>
 <g class="heat-glow"><ellipse cx="328" cy="257" rx="282" ry="218" fill="url(#heat-field)"/></g>
 <g class="heat-rings" fill="none" stroke="url(#heat-line)" stroke-width="1.42">
 {% include 'heat-rings.svg' %}
 </g>
-<g class="heat-markers" fill="#ffe6b9">
-<circle cx="329" cy="255" r="4"/><path d="M329 244v-7m0 36v-7m-11-11h-7m36 0h-7" stroke="#ffe6b9" stroke-width="1.2"/>
-<path d="M38 54h18M47 45v18M604 447h18M613 438v18" stroke="#b9b9e8" stroke-width="1.3"/>
+<g fill="none" stroke="#ffd99e" stroke-opacity=".68" stroke-width="1.3">
+<path d="M38 54h18M47 45v18M604 406h18M613 397v18"/>
 </g>
+<image class="heat-logo" href="/assets/bael-mark.svg" x="170" y="130" width="320" height="228"/>
 </svg>
 <div class="heat-caption"><span>Heat in motion</span><span>Illustration</span></div>
 </div>
@@ -70,5 +71,5 @@
 <div class="shell land-browse"><a class="button land-primary" href="/recipes">Browse the collection</a></div>
 {% endif %}
 </main>
-<footer class="shell land-footer"><a class="wordmark" href="/">bael<span>.</span></a><p>Recipes and the science behind them.</p><a href="/recipes#adminPanel">Admin</a></footer>
+<footer class="shell land-footer"><a class="wordmark" href="/"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a><p>Recipes and the science behind them.</p><a href="/recipes#adminPanel">Admin</a></footer>
 </body></html>

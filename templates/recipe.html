@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% if private or demo %}<meta name="robots" content="noindex">{% endif %}
-<meta name="theme-color" content="#f7f8f5">
+<meta name="theme-color" content="#fff8eb">
 <meta name="description" content="{{ recipe.description }}">
 <title>{{ recipe.title }} | Bael</title>
+<link rel="icon" type="image/svg+xml" href="/assets/bael-mark.svg">
 <link rel="stylesheet" href="/assets/bael.css">
 <script src="/assets/recipe.js" defer></script>
 </head>
@@ -15,9 +16,9 @@
 {% if demo %}<div class="demo-banner">Bael design preview · Example recipe and generated sample photo</div>{% endif %}
 <header class="site-header"><div class="shell masthead">
 {% if demo %}
-<a class="wordmark" href="index.html" aria-label="Bael preview home">bael<span>.</span></a><nav aria-label="Main navigation"><a href="index.html#recipes">Recipes</a></nav>
+<a class="wordmark" href="index.html" aria-label="Bael preview home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a><nav aria-label="Main navigation"><a href="index.html#recipes">Recipes</a></nav>
 {% else %}
-<a class="wordmark" href="/" aria-label="Bael home">bael<span>.</span></a>
+<a class="wordmark" href="/" aria-label="Bael home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a>
 <nav aria-label="Main navigation"><a href="/recipes" {% if not private %}aria-current="page"{% endif %}>Recipes</a><a href="/recipes#imports" {% if private %}aria-current="page"{% endif %}>My imports</a></nav>
 <a class="subtle mast-admin" href="/recipes#adminPanel">Admin</a>
 {% endif %}
@@ -61,5 +62,5 @@
 </section>
 {% endif %}
 </article></main>
-<footer class="shell site-footer"><a class="wordmark" href="{{ 'index.html' if demo else '/' }}">bael<span>.</span></a><p>Recipes and the food science behind them.</p></footer>
+<footer class="shell site-footer"><a class="wordmark" href="{{ 'index.html' if demo else '/' }}"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a><p>Recipes and the food science behind them.</p></footer>
 </body></html>

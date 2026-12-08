@@ -612,7 +612,7 @@ def create_app(config: dict | None = None) -> Flask:
 
     @app.get("/assets/<path:filename>")
     def asset(filename: str):
-        if filename not in {"bael.css", "home.js", "recipe.js", "landing.css", "landing.js"}:
+        if filename not in {"bael.css", "home.js", "recipe.js", "landing.css", "landing.js", "bael-mark.svg"}:
             abort(404)
         return send_from_directory(app.config["STATIC_DIR"], filename)
 

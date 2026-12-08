@@ -451,3 +451,19 @@ def test_backup_keeps_recipes_and_refuses_to_overwrite(client, webapp, tmp_path)
         assert db.execute("SELECT title FROM recipes").fetchone() == ("Roasted tomato soup",)
     with pytest.raises(FileExistsError):
         backup(Path(webapp.config["DATABASE"]), destination)
+
+
+def test_brand_mark_loads_across_public_views(client):
+    token = log_in(client)
+    recipe = client.post("/api/recipes", json=recipe_data(token)).get_json()["recipe"]
+    for path in ("/", "/recipes", recipe["url"], "/recipes/9999"):
+        page = client.get(path)
+        assert page.status_code == (404 if path.endswith("9999") else 200)
+        assert b'href="/assets/bael-mark.svg"' in page.data
+    landing = client.get("/")
+    assert b'<image class="heat-logo" href="/assets/bael-mark.svg"' in landing.data
+    logo = client.get("/assets/bael-mark.svg")
+    assert logo.status_code == 200
+    assert logo.mimetype == "image/svg+xml"
+    assert b'fill-rule="evenodd"' in logo.data
+    assert client.get("/assets/redesign.html").status_code == 404
