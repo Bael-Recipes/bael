@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Bael is a recipe collection for food students and curious cooks. Cook from the method, then explore the science behind it.">
+<meta name="theme-color" content="#10101d">
+<title>Bael | Cook it. Know why.</title>
+<link rel="stylesheet" href="/assets/bael.css">
+<link rel="stylesheet" href="/assets/landing.css">
+<script src="/assets/landing.js" defer></script>
+</head>
+<body class="landing">
+<a class="skip" href="#main">Skip to content</a>
+<header class="landing-header"><div class="shell masthead">
+<a class="wordmark" href="/" aria-label="Bael home">bael<span>.</span></a>
+<nav aria-label="Main navigation"><a href="/recipes">Recipes</a><a href="#how-it-works">How it works</a></nav>
+<a class="subtle mast-admin" href="/recipes#adminPanel">Admin</a>
+</div></header>
+<main id="main">
+<section class="land-hero shell" aria-labelledby="landing-title">
+<div class="land-copy">
+<p class="land-label">Recipes &amp; food science</p>
+<h1 id="landing-title">Cook it.<br><em>Know why.</em></h1>
+<p class="land-lede">Practical recipes for food students and curious cooks, with the science behind the steps.</p>
+<div class="actions"><a href="/recipes" class="button land-primary">Browse recipes</a><a href="#how-it-works" class="land-link">How it works</a></div>
+</div>
+<figure class="heat-lab">
+<div class="heat-screen" id="heat-screen">
+<svg class="heat-art" viewBox="0 0 660 500" role="img" aria-labelledby="heat-title heat-desc">
+<title id="heat-title">Heat spreading from a hot point</title>
+<desc id="heat-desc">Illustrative motion graphic. Curved lines spread around a bright centre like contours on a heat map. This is not measured data.</desc>
+<defs>
+ <pattern id="heat-grid" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0v38" stroke="#9eaae5" stroke-opacity=".16" fill="none"/></pattern>
+ <radialGradient id="heat-field" cx="50%" cy="52%" r="51%"><stop stop-color="#ffe1a9"/><stop offset=".16" stop-color="#ff8d57"/><stop offset=".39" stop-color="#e45b55" stop-opacity=".75"/><stop offset=".72" stop-color="#5b46b1" stop-opacity=".53"/><stop offset="1" stop-color="#17192e" stop-opacity="0"/></radialGradient>
+ <linearGradient id="heat-line" x1="0" y1="1" x2="1" y2="0" gradientUnits="objectBoundingBox"><stop stop-color="#7773e4"/><stop offset=".36" stop-color="#d99ae8"/><stop offset=".7" stop-color="#ff946c"/><stop offset="1" stop-color="#ffda98"/></linearGradient>
+</defs>
+<rect width="660" height="500" fill="url(#heat-grid)"/>
+<path d="M330 24v452M28 250h604" stroke="#afb4e6" stroke-opacity=".45" stroke-dasharray="3 8"/>
+<g class="heat-glow"><ellipse cx="328" cy="257" rx="282" ry="218" fill="url(#heat-field)"/></g>
+<g class="heat-rings" fill="none" stroke="url(#heat-line)" stroke-width="1.42">
+{% include 'heat-rings.svg' %}
+</g>
+<g class="heat-markers" fill="#ffe6b9">
+<circle cx="329" cy="255" r="4"/><path d="M329 244v-7m0 36v-7m-11-11h-7m36 0h-7" stroke="#ffe6b9" stroke-width="1.2"/>
+<path d="M38 54h18M47 45v18M604 447h18M613 438v18" stroke="#b9b9e8" stroke-width="1.3"/>
+</g>
+</svg>
+<div class="heat-caption"><span>Heat in motion</span><span>Illustration</span></div>
+</div>
+<figcaption><p>In the kitchen, where the heat goes changes what you get.</p><button type="button" id="motion-toggle" aria-controls="heat-screen" hidden>Pause motion</button></figcaption>
+</figure>
+</section>
+<section class="land-learn" id="how-it-works" aria-labelledby="learn-title">
+<div class="shell land-learn-inner">
+<div><p class="land-label">Cook first, then dig deeper</p><h2 id="learn-title">One recipe.<br>Two ways in.</h2></div>
+<div class="land-explainer">
+<div><h3>Recipe</h3><p>A proper recipe page with ingredients you can tick off and a method you can follow at the hob.</p></div>
+<div><h3>The Science</h3><p>Open the tab when you want to know why a step matters or what to watch for as you cook.</p></div>
+<aside><strong>For example:</strong> Pat a surface dry before browning it. Less surface water means less time spent steaming before it can brown.</aside>
+</div></div>
+</section>
+{% if featured %}
+<section class="shell land-feature" aria-labelledby="featured-title">
+<a class="feature-image" href="{{ featured.url }}" aria-label="Open {{ featured.title }}"><img src="{{ featured.photo_url }}" alt="{{ featured.photo_alt }}" loading="lazy" decoding="async"></a>
+<div><p class="land-label">From the collection</p><h2 id="featured-title">{{ featured.title }}</h2>{% if featured.description %}<p>{{ featured.description }}</p>{% endif %}
+<a class="button land-primary" href="{{ featured.url }}">Open recipe</a></div>
+</section>
+{% else %}
+<div class="shell land-browse"><a class="button land-primary" href="/recipes">Browse the collection</a></div>
+{% endif %}
+</main>
+<footer class="shell land-footer"><a class="wordmark" href="/">bael<span>.</span></a><p>Recipes and the science behind them.</p><a href="/recipes#adminPanel">Admin</a></footer>
+</body></html>

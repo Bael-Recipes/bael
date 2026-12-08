@@ -1,0 +1,16 @@
+services:
+  bael:
+    build: .
+    env_file:
+      - .env
+    environment:
+      BAEL_DATABASE: /data/bael.sqlite3
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - bael-data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  bael-data:
