@@ -85,6 +85,10 @@ function renderAdmin(){
   const li=listRow(r.title,publicPath(r)), actions=node('div','','actions');
   const edit=button('Edit','button secondary compact',()=>fillEditor(r,true));
   edit.setAttribute('aria-label','Edit '+r.title);actions.append(edit);
+  const study=node('a','Study pack','button secondary compact');
+  study.href='/admin/study/'+encodeURIComponent(r.id);
+  study.setAttribute('aria-label','Study pack for '+r.title);
+  actions.append(study);
   const remove=button('Delete','button secondary compact',async()=>{
    if(!confirm('Delete “'+r.title+'” from the public collection?'))return;
    try{await api('/api/recipes/'+r.id,'DELETE',{csrf:state.csrf});

@@ -80,3 +80,16 @@ Admin sessions expire after 12 hours and are revoked server-side on logout. Sign
     python -m pytest -q
 
 Tests use temporary databases and synthetic fixtures. They cover the landing and collection, recipe links, publishing, editing, admin expiry and logout, photo uploads, migration, private imports, and backup. No tests publish data or deploy the app.
+
+## Science quizzes and revision with Viro
+
+Set the optional `VIRO_API_KEY` in the Flask process environment. For Windows PowerShell, use the masked prompt below and launch Bael from the same window. With Docker Compose, set it in the untracked `.env` used by the service and recreate the app container. For a hosted Flask deployment, use the host's private runtime secrets settings. Never commit the key or place it in a browser, public teaser, or GitHub Actions logs.
+
+    $env:VIRO_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Viro API key' -AsSecureString)).Password
+    .\.venv\Scripts\python.exe run_local.py
+
+1. Publish a recipe with your own science notes, then choose **Study pack** next to it in **Admin**.
+2. Select **Generate private draft**. Bael sends only the published recipe title and science notes to Viro. Review the quiz, flashcards and takeaways, then **Approve and publish study pack**. Regeneration does not replace a published pack until you approve it.
+3. Students can take the quiz in **The Science** and browse flashcards in **Revision**. These views reuse SQLite data and never call Viro. Changing a recipe's title or science notes removes its old study material until you review a fresh draft.
+
+Generation calls are limited to one per 20 seconds and 20 per hour for the site. Existing material remains readable without a key. Bael uses [Viro’s Clean router](https://console.viro.app/docs/routing), which limits inference to providers Viro verifies use renewable energy rather than falling back to unverified infrastructure. This describes AI inference, not the site's overall energy or carbon footprint.

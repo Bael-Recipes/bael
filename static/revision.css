@@ -1,0 +1,31 @@
+.revision-main{padding-block:clamp(2.25rem,6vw,5.5rem) 4rem}
+.revision-intro{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.85fr);gap:clamp(1.5rem,6vw,5.5rem);align-items:end;padding-bottom:clamp(2.5rem,7vw,5rem);border-bottom:1px solid var(--edge)}
+.revision-intro h1{margin:0;font-size:clamp(3.15rem,8vw,7.25rem);line-height:.95;letter-spacing:-.075em;overflow-wrap:anywhere}
+.revision-energy{background:#ecf0da;color:#293921;border:1px solid #c2cba7;border-radius:.6rem;padding:clamp(1.1rem,3.5vw,2rem)}
+.revision-energy-kicker{font-size:.85rem;font-weight:760;letter-spacing:.055em;text-transform:uppercase}
+.revision-energy-kicker span{margin-inline-end:.3rem}
+.revision-energy h2{font-size:clamp(1.4rem,2.5vw,2rem);margin:.65rem 0;letter-spacing:-.04em}
+.revision-energy a{font-weight:690}
+.revision-library{padding-top:clamp(1.8rem,4vw,3.4rem)}
+.revision-section-head{display:flex;justify-content:space-between;gap:1rem;align-items:end}
+.revision-section-head .section-label{margin-bottom:.45rem}
+.revision-help{margin:.65rem 0 1.35rem}
+.revision-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(1rem,3vw,2rem);align-items:start}
+.revision-lesson{min-width:0;overflow-wrap:anywhere;background:var(--paper);border:1px solid var(--edge);border-radius:.55rem;padding:clamp(1rem,3vw,2rem)}
+.revision-lesson-head{margin-bottom:1.2rem}
+.revision-count{color:var(--accent);font-size:.85rem;font-weight:710}
+.revision-lesson h3{font-size:clamp(1.35rem,3vw,2rem);line-height:1.12;margin-top:.3rem;letter-spacing:-.045em}
+.revision-lesson h4{margin:0 0 .45rem;font-size:.95rem}
+.revision-flashcard{border-top:1px solid var(--edge)}
+.revision-flashcard:last-child{border-bottom:1px solid var(--edge)}
+.revision-flashcard summary{cursor:pointer;min-height:44px;padding:.65rem .35rem;color:var(--accent);font-weight:690}
+.revision-flashcard[open]{background:var(--background)}
+.revision-flashcard p{padding:0 .65rem .8rem 1.35rem}
+.revision-takeaways{margin-top:1.25rem}
+.revision-takeaways ul{margin:0;padding-inline-start:1.25rem}
+.revision-takeaways li+li{margin-top:.35rem}
+.revision-quiz-link{margin-top:.65rem;gap:.35rem}
+.revision-empty{max-width:48rem;margin-top:1rem;background:var(--paper);border:1px solid var(--edge);border-radius:.5rem;padding:clamp(1rem,3vw,2rem)}
+.revision-empty p{margin:.4rem 0 1rem;max-width:53ch}
+@media(max-width:47rem){.revision-intro,.revision-grid{grid-template-columns:minmax(0,1fr)}}
+@media print{.revision-flashcard p{display:block}}

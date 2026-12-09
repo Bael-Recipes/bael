@@ -1,0 +1,44 @@
+{% if study and study.quiz %}
+<section id="science-quiz" class="study-quiz" aria-labelledby="science-quiz-heading">
+  <p class="section-label">Quick quiz</p>
+  <h3 id="science-quiz-heading">Check your understanding</h3>
+  <p class="muted">Choose one answer per question, then check your score and read the explanations.</p>
+  <form data-study-quiz hidden>
+    {% for question in study.quiz %}
+    {% set number = loop.index %}
+    <fieldset class="study-question" data-study-question data-correct="{{ question.correct }}">
+      <legend>{{ number }}. {{ question.question }}</legend>
+      <div class="study-choices">
+        {% for choice in question.choices %}
+        <label class="study-choice">
+          <input type="radio" name="study-question-{{ number }}" value="{{ loop.index0 }}" required>
+          <span>{{ choice }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <div class="study-feedback" data-study-feedback hidden>
+        <p><strong data-study-outcome></strong> Correct answer: {{ question.choices[question.correct] }}</p>
+        <p>{{ question.explanation }}</p>
+      </div>
+    </fieldset>
+    {% endfor %}
+    <p class="study-score" data-study-score tabindex="-1" hidden></p>
+    <div class="actions">
+      <button class="button" type="submit">Check answers</button>
+      <button class="button secondary" type="reset" hidden>Try again</button>
+    </div>
+  </form>
+  <noscript>
+    <p class="muted">JavaScript is off. Try each question, then reveal the answer.</p>
+    <ol class="study-quiz-fallback">
+      {% for question in study.quiz %}
+      <li>
+        <p><strong>{{ question.question }}</strong></p>
+        <ul>{% for choice in question.choices %}<li>{{ choice }}</li>{% endfor %}</ul>
+        <details><summary>Reveal answer</summary><p><strong>{{ question.choices[question.correct] }}</strong></p><p>{{ question.explanation }}</p></details>
+      </li>
+      {% endfor %}
+    </ol>
+  </noscript>
+</section>
+{% endif %}

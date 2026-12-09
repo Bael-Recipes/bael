@@ -6,7 +6,7 @@ RUN groupadd --gid 10001 bael \
  && install -d -o bael -g bael -m 0700 /data
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py backup.py ./
+COPY app.py backup.py viro_study.py ./
 COPY static/ ./static/
 COPY templates/ ./templates/
 USER bael

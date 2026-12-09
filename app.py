@@ -27,6 +27,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
 
+from viro_study import StudyError, generate_pack, source_digest
+
 BASE_DIR = Path(__file__).resolve().parent
 MAX_REQUEST_BYTES = 32 * 1024
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
@@ -78,6 +80,18 @@ def _init_db(db_path: str) -> None:
                 author TEXT NOT NULL DEFAULT '',
                 total_minutes INTEGER,
                 servings INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS study_packs (
+                recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+                state TEXT NOT NULL CHECK(state IN ('draft','published')),
+                source_digest TEXT NOT NULL,
+                version TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY(recipe_id, state)
+            );
+            CREATE TABLE IF NOT EXISTS study_generation_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS recipe_photos (
                 recipe_id INTEGER PRIMARY KEY REFERENCES recipes(id) ON DELETE CASCADE,
@@ -478,6 +492,7 @@ def create_app(config: dict | None = None) -> Flask:
         STATIC_DIR=os.environ.get("BAEL_STATIC_DIR", str(BASE_DIR / "static")),
         ADMIN_PASSWORD=os.environ.get("BAEL_ADMIN_PASSWORD"),
         ADMIN_PASSWORD_HASH=os.environ.get("BAEL_ADMIN_PASSWORD_HASH"),
+        VIRO_API_KEY=(os.environ.get("VIRO_API_KEY") or "").strip(),
         TRUSTED_PROXY_HOPS=proxy_hops,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SECURE=os.environ.get("BAEL_COOKIE_SECURE", "1").lower() not in ("0", "false", "no"),
@@ -570,7 +585,7 @@ def create_app(config: dict | None = None) -> Flask:
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Content-Security-Policy",
                                     "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
-        if request.path.startswith(("/api/", "/my-recipes/")) or request.path == "/healthz":
+        if request.path.startswith(("/api/", "/my-recipes/", "/admin/")) or request.path == "/healthz":
             response.headers["Cache-Control"] = "no-store"
         if request.path.startswith("/my-recipes/"):
             response.headers["Cache-Control"] = "private, no-store"
@@ -612,7 +627,8 @@ def create_app(config: dict | None = None) -> Flask:
 
     @app.get("/assets/<path:filename>")
     def asset(filename: str):
-        if filename not in {"bael.css", "home.js", "recipe.js", "landing.css", "landing.js", "bael-mark.svg"}:
+        if filename not in {"bael.css", "home.js", "recipe.js", "landing.css", "landing.js", "bael-mark.svg", "study.css", "study-quiz.js",
+                            "study-admin.js", "revision.css", "revision.js"}:
             abort(404)
         return send_from_directory(app.config["STATIC_DIR"], filename)
 
@@ -621,12 +637,110 @@ def create_app(config: dict | None = None) -> Flask:
     def recipe_page(recipe_id: int, slug: str | None = None):
         with db_conn() as db:
             row = db.execute(_RECIPE_SELECT + " WHERE id=?", (recipe_id,)).fetchone()
+            published = db.execute("SELECT payload, source_digest FROM study_packs WHERE recipe_id=? AND state='published'",
+                                   (recipe_id,)).fetchone() if row else None
         if row is None:
             return render_template("not-found.html"), 404
         recipe = _recipe_public(row)
         if request.path != recipe["url"]:
             return redirect(recipe["url"], code=302)
-        return render_template("recipe.html", recipe=recipe, private=False, demo=False)
+        study = json.loads(published["payload"]) if published and published["source_digest"] == source_digest(row["title"], row["science"]) else None
+        return render_template("recipe.html", recipe=recipe, private=False, demo=False, study=study)
+
+    @app.get("/revision")
+    def revision_page():
+        with db_conn() as db:
+            rows = db.execute("""SELECT r.id,r.title,r.science,s.source_digest,s.payload
+                                 FROM study_packs s JOIN recipes r ON r.id=s.recipe_id
+                                 WHERE s.state='published' ORDER BY r.title COLLATE NOCASE, r.id""").fetchall()
+        lessons = []
+        for row in rows:
+            if row["source_digest"] == source_digest(row["title"], row["science"]):
+                pack = json.loads(row["payload"])
+                lessons.append({"title": row["title"], "url": _recipe_path(row["id"], row["title"]),
+                                "cards": pack["cards"], "takeaways": pack["takeaways"]})
+        return render_template("revision.html", lessons=lessons)
+
+    @app.get("/admin/study/<int:recipe_id>")
+    def study_editor(recipe_id):
+        if not is_admin():
+            return redirect("/recipes#adminPanel")
+        with db_conn() as db:
+            recipe = db.execute("SELECT id,title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            if not recipe:
+                abort(404)
+            packs = {r["state"]: r for r in db.execute(
+                "SELECT * FROM study_packs WHERE recipe_id=? AND source_digest=?",
+                (recipe_id, source_digest(recipe["title"], recipe["science"])))}
+        draft = packs.get("draft")
+        return render_template("study-admin.html", recipe=recipe, ready=bool(app.config["VIRO_API_KEY"]),
+                               draft=json.loads(draft["payload"]) if draft else None,
+                               draft_version=draft["version"] if draft else "", published="published" in packs,
+                               recipe_url=_recipe_path(recipe_id, recipe["title"]), csrf=ensure_session()[1])
+
+    @app.post("/api/recipes/<int:recipe_id>/study/<action>")
+    def study_action(recipe_id, action):
+        if not is_admin():
+            abort(401)
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Refresh this page and try again."), 400
+        if action not in {"generate", "publish", "unpublish"}:
+            abort(404)
+        with db_conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            recipe = db.execute("SELECT title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            if not recipe:
+                abort(404)
+            digest = source_digest(recipe["title"], recipe["science"])
+            if action == "unpublish":
+                db.execute("DELETE FROM study_packs WHERE recipe_id=? AND state='published'", (recipe_id,))
+                return jsonify(ok=True)
+            if action == "publish":
+                version = data.get("version")
+                if not isinstance(version, str):
+                    return jsonify(error="This draft is no longer current. Refresh the page."), 409
+                draft = db.execute("""SELECT version,payload FROM study_packs WHERE recipe_id=?
+                                      AND state='draft' AND source_digest=? AND version=?""",
+                                   (recipe_id, digest, version)).fetchone()
+                if not draft:
+                    return jsonify(error="This draft is no longer current. Refresh the page."), 409
+                db.execute("""INSERT INTO study_packs VALUES (?,'published',?,?,?)
+                              ON CONFLICT(recipe_id,state) DO UPDATE SET source_digest=excluded.source_digest,
+                              version=excluded.version,payload=excluded.payload""",
+                           (recipe_id, digest, version, draft["payload"]))
+                db.execute("DELETE FROM study_packs WHERE recipe_id=? AND state='draft'", (recipe_id,))
+                return jsonify(ok=True)
+            key = app.config["VIRO_API_KEY"]
+            if not key:
+                return jsonify(error="Set VIRO_API_KEY on the server and restart Bael before generating."), 503
+            if len(recipe["science"].strip()) < 70:
+                return jsonify(error="Save at least 70 characters of useful science notes before generating."), 422
+            now = _utc_now()
+            db.execute("DELETE FROM study_generation_attempts WHERE created_at<=?", (now - 3600,))
+            attempts = db.execute("SELECT COUNT(*) AS n, MAX(created_at) AS latest FROM study_generation_attempts").fetchone()
+            if attempts["n"] >= 20 or (attempts["latest"] is not None and now - attempts["latest"] < 20):
+                return jsonify(error="Please wait between generations. The limit is 20 requests per hour."), 429
+            db.execute("INSERT INTO study_generation_attempts(created_at) VALUES (?)", (now,))
+        try:
+            pack = generate_pack(key, recipe["title"], recipe["science"])
+        except StudyError as exc:
+            return jsonify(error=str(exc)), 502
+        if not is_admin():
+            abort(401)
+        with db_conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            if not current or source_digest(current["title"], current["science"]) != digest:
+                return jsonify(error="The recipe changed while Viro was working. Generate again from the latest notes."), 409
+            db.execute("""INSERT INTO study_packs VALUES (?,'draft',?,?,?)
+                          ON CONFLICT(recipe_id,state) DO UPDATE SET source_digest=excluded.source_digest,
+                          version=excluded.version,payload=excluded.payload""",
+                       (recipe_id, digest, secrets.token_urlsafe(16), json.dumps(pack, ensure_ascii=False)))
+        return jsonify(ok=True)
 
     @app.get("/recipe-photos/<int:recipe_id>.jpg")
     def recipe_photo(recipe_id: int):
@@ -838,6 +952,10 @@ def create_app(config: dict | None = None) -> Flask:
                 )
                 recipe_id = cur.lastrowid
             else:
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute("SELECT title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+                if previous and (previous["title"], previous["science"]) != (recipe["title"], recipe["science"]):
+                    db.execute("DELETE FROM study_packs WHERE recipe_id=?", (recipe_id,))
                 cur = db.execute(
                     """UPDATE recipes SET title=?,description=?,ingredients_json=?,steps_json=?,source_url=?,
                                science=?,author=?,total_minutes=?,servings=? WHERE id=?""", (*values, recipe_id)

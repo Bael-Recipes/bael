@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#fff8eb">
+<meta name="description" content="Revise food science with Bael’s recipe-based flashcards, key takeaways and quizzes.">
+<title>Food science revision | Bael</title>
+<link rel="icon" type="image/svg+xml" href="/assets/bael-mark.svg">
+<link rel="stylesheet" href="/assets/bael.css">
+<link rel="stylesheet" href="/assets/revision.css">
+</head>
+<body class="revision-page">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header"><div class="shell masthead">
+<a class="wordmark" href="/" aria-label="Bael home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a>
+<nav aria-label="Main navigation"><a href="/recipes">Recipes</a><a href="/revision" aria-current="page">Revision</a></nav>
+</div></header>
+<main id="main" class="shell revision-main">
+<section class="revision-intro" aria-labelledby="revision-title">
+<div>
+<p class="section-label">The study kitchen</p>
+<h1 id="revision-title">Food science<br>revision</h1>
+<p class="lede">Practise explaining what happens in the kitchen. Pick a recipe, recall the science, then check what you know.</p>
+</div>
+<aside class="revision-energy" aria-labelledby="revision-energy-title">
+<p class="revision-energy-kicker"><span aria-hidden="true">✦</span> Renewable-energy AI</p>
+<h2 id="revision-energy-title">Generated once. Reused for revision.</h2>
+<p>AI drafts use <a href="https://console.viro.app/docs/routing">Viro’s Clean router</a>, which only runs requests on providers Viro verifies use renewable energy. Bael reviews and saves each study pack, so practising doesn’t trigger a new AI request.</p>
+</aside>
+</section>
+<section class="revision-library" aria-labelledby="revision-library-title">
+<div class="revision-section-head">
+<div><p class="section-label">Recall · Check · Repeat</p><h2 id="revision-library-title">Study packs</h2></div>
+{% if lessons %}<p class="muted">{{ lessons|length }} recipe{{ '' if lessons|length == 1 else 's' }}</p>{% endif %}
+</div>
+{% if lessons %}
+<p class="muted revision-help">Try saying the answer out loud before you reveal each card.</p>
+<div class="revision-grid">
+{% for lesson in lessons %}
+<article class="revision-lesson" aria-labelledby="study-pack-{{ loop.index }}">
+<header class="revision-lesson-head">
+<p class="revision-count">{{ "%02d"|format(loop.index) }} / Recipe study pack</p>
+<h3 id="study-pack-{{ loop.index }}">{{ lesson.title }}</h3>
+</header>
+{% if lesson.cards %}
+<div class="revision-flashcards">
+<h4>Flashcards</h4>
+{% for card in lesson.cards %}
+<details class="revision-flashcard">
+<summary>{{ card.term }}</summary>
+<p>{{ card.answer }}</p>
+</details>
+{% endfor %}
+</div>
+{% endif %}
+{% if lesson.takeaways %}
+<div class="revision-takeaways">
+<h4>Key takeaways</h4>
+<ul>{% for takeaway in lesson.takeaways %}<li>{{ takeaway }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+<a class="text-link revision-quiz-link" href="{{ lesson.url }}#science">Go to the science quiz <span aria-hidden="true">↗</span><span class="sr"> for {{ lesson.title }}</span></a>
+</article>
+{% endfor %}
+</div>
+{% else %}
+<div class="revision-empty">
+<h3>No study packs yet</h3>
+<p class="muted">Study packs appear here when Bael has reviewed and published them. In the meantime, try the Science tab on a recipe.</p>
+<a class="button secondary" href="/recipes">Browse recipes</a>
+</div>
+{% endif %}
+</section>
+</main>
+<footer class="shell site-footer"><a class="wordmark" href="/" aria-label="Bael home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a><p>Recipes and the food science behind them.</p></footer>
+</body>
+</html>

@@ -469,3 +469,96 @@ def test_brand_mark_loads_across_public_views(client):
     assert logo.mimetype == "image/svg+xml"
     assert b'fill-rule="evenodd"' in logo.data
     assert client.get("/assets/redesign.html").status_code == 404
+
+
+STUDY_NOTES = ("Heat softens tomato tissue and evaporates water. "
+               "Evaporation concentrates the dissolved flavour compounds in the soup.")
+STUDY_PACK = {
+    "quiz": [{"question": f"What happens to the tomatoes? ({i})", "choices": [
+        "They soften", "They freeze", "They gain water", "They stay raw"],
+        "correct": 0, "explanation": "Heat softens the tissue."} for i in range(3)],
+    "cards": [{"term": f"Evaporation {i}", "answer": "Water changes to vapour."} for i in range(3)],
+    "takeaways": ["Heat softens tomato tissue.", "Evaporation concentrates flavour."],
+}
+
+
+def test_study_admin_review_publication_and_invalidation(client, webapp, monkeypatch):
+    webapp.config["VIRO_API_KEY"] = "unit-test-viro-key"
+    calls = []
+
+    def fake_viro(*args):
+        calls.append(args)
+        return STUDY_PACK
+
+    monkeypatch.setattr(backend, "generate_pack", fake_viro)
+    token = log_in(client)
+    recipe = client.post("/api/recipes", json=recipe_data(token, science=STUDY_NOTES)).get_json()["recipe"]
+    root = f"/api/recipes/{recipe['id']}/study/"
+    editor = f"/admin/study/{recipe['id']}"
+    assert "Generate private draft" in client.get(editor).text
+    visitor = webapp.test_client()
+    assert visitor.get(editor).status_code == 302
+    assert visitor.post(root + "generate", json={}).status_code == 401
+    assert client.post(root + "generate", json={"csrf": "wrong"}).status_code == 400
+    assert client.post(root + "generate", json={"csrf": token}).status_code == 200
+    assert calls == [("unit-test-viro-key", recipe["title"], STUDY_NOTES)]
+    assert client.post(root + "generate", json={"csrf": token}).status_code == 429
+    assert "Evaporation 0" not in visitor.get("/revision").text
+    assert "Check your understanding" not in visitor.get(recipe["url"]).text
+    draft = client.get(editor)
+    assert draft.headers["Cache-Control"] == "no-store"
+    assert "unit-test-viro-key" not in draft.text
+    assert "Evaporation 0" in draft.text
+    import re
+    version = re.search(r'data-version="([^"]+)"', draft.text)[1]
+    assert client.post(root + "publish", json={"csrf": token, "version": "old"}).status_code == 409
+    assert client.post(root + "publish", json={"csrf": token, "version": version}).status_code == 200
+    assert "Evaporation 0" in visitor.get("/revision").text
+    assert "Check your understanding" in visitor.get(recipe["url"]).text
+    webapp.config["VIRO_API_KEY"] = ""
+    assert "Evaporation 0" in visitor.get("/revision").text
+    assert len(calls) == 1
+    assert client.put(f"/api/recipes/{recipe['id']}", json=recipe_data(token, science=STUDY_NOTES + " More notes.")).status_code == 200
+    assert "Evaporation 0" not in visitor.get("/revision").text
+    assert "Check your understanding" not in visitor.get(recipe["url"]).text
+
+
+def test_study_requires_key_and_adequate_source(client, webapp):
+    token = log_in(client)
+    recipe = client.post("/api/recipes", json=recipe_data(token)).get_json()["recipe"]
+    route = f"/api/recipes/{recipe['id']}/study/generate"
+    webapp.config["VIRO_API_KEY"] = ""
+    assert client.post(route, json={"csrf": token}).status_code == 503
+    webapp.config["VIRO_API_KEY"] = "unit-test"
+    assert client.post(route, json={"csrf": token}).status_code == 422
+
+
+def test_viro_request_uses_clean_router_and_validates_output(monkeypatch):
+    import viro_study
+    sent = []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def read(self, size):
+            return json.dumps({"choices": [{"message": {"content": json.dumps(STUDY_PACK)}}]}).encode()
+
+    class FakeOpener:
+        def open(self, req, timeout):
+            sent.append((req, timeout))
+            return FakeResponse()
+
+    monkeypatch.setattr(viro_study, "build_opener", lambda *_: FakeOpener())
+    assert viro_study.generate_pack("unit-test-key", "Tomato soup", STUDY_NOTES) == STUDY_PACK
+    req, timeout = sent[0]
+    assert req.full_url == "https://api.viro.app/v1/chat/completions"
+    assert req.get_header("Authorization") == "Bearer unit-test-key"
+    payload = json.loads(req.data)
+    assert payload["model"] == "viro/clean"
+    assert json.loads(payload["messages"][1]["content"]) == {"title": "Tomato soup", "science_notes": STUDY_NOTES}
+    assert timeout <= 20
+    bad = {**STUDY_PACK, "quiz": [{**q, "correct": 4} for q in STUDY_PACK["quiz"]]}
+    with pytest.raises(ValueError):
+        viro_study._validate(bad)
