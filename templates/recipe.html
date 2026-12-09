@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if private or demo %}<meta name="robots" content="noindex">{% endif %}
+<meta name="theme-color" content="#fff8eb">
+<meta name="description" content="{{ recipe.description }}">
+<title>{{ recipe.title }} | Bael</title>
+<link rel="icon" type="image/svg+xml" href="/assets/bael-mark.svg">
+<link rel="stylesheet" href="/assets/bael.css">
+<script src="/assets/recipe.js" defer></script>
+{% if study %}
+<link rel="stylesheet" href="/assets/study.css">
+<script src="/assets/study-quiz.js" defer></script>
+{% endif %}
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+{% if demo %}<div class="demo-banner">Bael design preview · Example recipe and generated sample photo</div>{% endif %}
+<header class="site-header"><div class="shell masthead">
+{% if demo %}
+<a class="wordmark" href="index.html" aria-label="Bael preview home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a><nav aria-label="Main navigation" class="study-main-nav"><a href="index.html#recipes">Recipes</a></nav>
+{% else %}
+<a class="wordmark" href="/" aria-label="Bael home"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a>
+<nav aria-label="Main navigation" class="study-main-nav"><a href="/recipes" {% if not private %}aria-current="page"{% endif %}>Recipes</a><a href="/revision">Revision</a><a href="/recipes#imports" {% if private %}aria-current="page"{% endif %}>My imports</a></nav>
+<a class="subtle mast-admin" href="/recipes#adminPanel">Admin</a>
+{% endif %}
+</div></header>
+<main class="shell detail" id="main">
+<nav class="crumb" aria-label="Breadcrumb">
+{% if demo %}<a href="index.html#recipes">Recipes</a>{% elif private %}<a href="/recipes#imports">My imports</a>{% else %}<a href="/recipes">Recipes</a>{% endif %}
+<span aria-hidden="true">/</span><span aria-current="page">{{ recipe.title }}</span></nav>
+<article data-progress-key="{{ 'private' if private else 'demo' if demo else 'public' }}-{{ recipe.id }}" class="recipe-article">
+<div class="detail-hero{% if not recipe.photo_url %} detail-hero--text{% endif %}">
+<div class="detail-intro">
+<p class="section-label">{{ 'Private import' if private else 'Bael recipe' }}</p>
+<h1>{{ recipe.title }}</h1>
+{% if recipe.description %}<p class="lede">{{ recipe.description }}</p>{% endif %}
+<dl class="recipe-meta">
+{% if not private %}<div><dt>By</dt><dd>{{ recipe.author or 'Bael' }}</dd></div>{% endif %}
+{% if recipe.total_minutes %}<div><dt>Total time</dt><dd>{{ recipe.total_minutes }} min</dd></div>{% endif %}
+{% if recipe.servings %}<div><dt>Serves</dt><dd>{{ recipe.servings }}</dd></div>{% endif %}
+</dl>
+<div class="actions detail-actions"><a class="button" href="#recipe">Jump to recipe</a>{% if not private %}<a class="text-link" href="#science">The science</a>{% endif %}</div>
+</div>
+{% if recipe.photo_url %}<figure class="food-image"><img src="{{ recipe.photo_url }}" alt="{{ recipe.photo_alt or recipe.title }}" fetchpriority="high" decoding="async"></figure>{% endif %}
+</div>
+{% if not private %}
+<nav class="reading-tabs" aria-label="Recipe sections">
+<a id="recipe-tab" href="#recipe">Recipe</a><a id="science-tab" href="#science">The Science</a>
+</nav>
+{% endif %}
+<section id="recipe" class="cooking-layout" aria-label="Ingredients and method">
+<div class="ingredients"><h2>Ingredients</h2><ul class="ingredients-list" role="list">
+{% for ingredient in recipe.ingredients %}<li><label><input type="checkbox" data-check="ingredient-{{ loop.index0 }}"><span>{{ ingredient }}</span></label></li>{% endfor %}
+</ul></div>
+<div class="method"><h2>Method</h2><ol class="method-list">
+{% for step in recipe.steps %}<li><label><input type="checkbox" data-check="step-{{ loop.index0 }}"><span>{{ step }}</span></label></li>{% endfor %}
+</ol>{% if recipe.source_url %}<p><a class="text-link" rel="noopener noreferrer" href="{{ recipe.source_url }}">View the source recipe</a></p>{% endif %}<button id="resetChecks" type="button" class="button secondary" hidden>Clear checked items</button></div>
+</section>
+{% if not private %}
+<section class="science-notes" id="science" aria-label="The science">
+<p class="section-label">Food science</p><h2>Why it works</h2>
+{% if recipe.science %}{% for paragraph in recipe.science.split('\n\n') if paragraph.strip() %}<p class="science-text">{{ paragraph }}</p>{% endfor %}{% else %}<p class="muted">No science notes have been published for this recipe yet.</p>{% endif %}
+{% if study %}
+<aside class="study-eco"><strong>Renewable-energy AI</strong><p>Bael uses <a href="https://console.viro.app/docs/routing">Viro’s Clean router</a> to generate study packs only with providers Viro verifies use renewable energy. Bael reviews and saves each pack so practising doesn’t call AI again.</p><a href="/revision">Explore revision flashcards</a></aside>
+{% include "study-quiz.html" %}
+{% endif %}
+</section>
+{% endif %}
+</article></main>
+<footer class="shell site-footer"><a class="wordmark" href="{{ 'index.html' if demo else '/' }}"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a><p>Recipes and the food science behind them.</p></footer>
+</body></html>

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Study pack | Bael Admin</title>
+<link rel="icon" type="image/svg+xml" href="/assets/bael-mark.svg">
+<link rel="stylesheet" href="/assets/bael.css">
+<link rel="stylesheet" href="/assets/study.css">
+<script src="/assets/study-admin.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header"><div class="shell masthead">
+<a class="wordmark" href="/"><span class="brand-mark" aria-hidden="true"><img src="/assets/bael-mark.svg" width="32" height="23" alt=""></span><span class="brand-name">bael</span></a>
+<nav aria-label="Main navigation"><a href="/recipes#adminPanel">Recipe admin</a><a href="/revision">Revision</a></nav>
+</div></header>
+<main class="shell detail study-editor" id="main" data-study-editor data-endpoint="/api/recipes/{{ recipe.id }}/study/">
+<p class="section-label">Bael admin · Study pack</p>
+<h1>{{ recipe.title }}</h1>
+<p class="lede">Turn your published science notes into a quiz, flashcards and key takeaways. Review the draft before students can see it.</p>
+<aside class="study-eco"><strong>Renewable-energy AI</strong><p><a href="https://console.viro.app/docs/routing">Viro’s Clean router</a> uses only providers Viro verifies use renewable energy. Only the recipe title and its science notes go to Viro. Visitors reuse published material without making AI requests.</p></aside>
+<details class="study-source"><summary>Read the published science notes</summary><p class="science-text">{{ recipe.science or 'No science notes have been saved.' }}</p></details>
+<input type="hidden" id="studyCsrf" value="{{ csrf }}">
+{% if not ready %}<p class="status">To generate, set <code>VIRO_API_KEY</code> on the server and restart Bael. Never paste the key into this page.</p>{% endif %}
+{% if recipe.science|trim|length < 70 %}<p class="status">Save at least 70 characters of science notes in the recipe editor before generating.</p>{% endif %}
+<div class="actions">
+<button data-study-action="generate" class="button" type="button" {% if not ready or recipe.science|trim|length < 70 %}disabled{% endif %}>{{ 'Replace draft' if draft else 'Generate private draft' }}</button>
+{% if published %}<a class="text-link" href="{{ recipe_url }}#science">See live quiz</a><button data-study-action="unpublish" class="button secondary" type="button">Unpublish study pack</button>{% endif %}
+</div>
+<p class="status" id="studyAdminStatus" role="status"></p>
+<noscript><p>JavaScript is needed for the study pack controls.</p></noscript>
+{% if draft %}
+<section class="study-draft" aria-labelledby="studyDraftHeading">
+<p class="section-label">Private until approved</p><h2 id="studyDraftHeading">Review the draft</h2>
+<p>Check each answer against your notes. If an item is off, update the notes or replace the draft. Generating a new draft won’t replace anything students can already see.</p>
+<h3>Quiz and answers</h3>
+<ol>{% for item in draft.quiz %}<li><strong>{{ item.question }}</strong><ul>{% for choice in item.choices %}<li>{{ choice }}{% if loop.index0 == item.correct %} <strong>(correct)</strong>{% endif %}</li>{% endfor %}</ul><p>{{ item.explanation }}</p></li>{% endfor %}</ol>
+<h3>Revision cards</h3>
+<dl>{% for card in draft.cards %}<dt><strong>{{ card.term }}</strong></dt><dd>{{ card.answer }}</dd>{% endfor %}</dl>
+<h3>Key takeaways</h3><ul>{% for line in draft.takeaways %}<li>{{ line }}</li>{% endfor %}</ul>
+<button data-study-action="publish" data-version="{{ draft_version }}" class="button" type="button">Approve and publish study pack</button>
+</section>
+{% elif published %}
+<p>Students can see the approved quiz and revision cards.</p>
+{% else %}
+<p>This recipe has no study pack yet.</p>
+{% endif %}
+</main>
+</body>
+</html>

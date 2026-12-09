@@ -7,6 +7,7 @@ import datetime
 import html
 import http.client
 import ipaddress
+import io
 import json
 import os
 import re
@@ -15,17 +16,23 @@ import socket
 import sqlite3
 import ssl
 import time
+import unicodedata
 from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, send_from_directory, session
+from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
 
+from viro_study import StudyError, generate_pack, source_digest
+
 BASE_DIR = Path(__file__).resolve().parent
 MAX_REQUEST_BYTES = 32 * 1024
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_PHOTO_PIXELS = 30_000_000
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_URL_LENGTH = 2048
 MAX_REDIRECTS = 4
@@ -33,6 +40,7 @@ SESSION_IMPORT_LIMIT = 50
 IMPORT_RATE_LIMIT = 5
 IMPORT_RATE_WINDOW = 10 * 60
 SESSION_IMPORT_TTL = 7 * 24 * 60 * 60
+ADMIN_SESSION_TTL = 12 * 60 * 60
 MAX_TEXT = 300
 
 
@@ -67,7 +75,28 @@ def _init_db(db_path: str) -> None:
                 ingredients_json TEXT NOT NULL,
                 steps_json TEXT NOT NULL,
                 source_url TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                science TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                total_minutes INTEGER,
+                servings INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS study_packs (
+                recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+                state TEXT NOT NULL CHECK(state IN ('draft','published')),
+                source_digest TEXT NOT NULL,
+                version TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY(recipe_id, state)
+            );
+            CREATE TABLE IF NOT EXISTS study_generation_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS recipe_photos (
+                recipe_id INTEGER PRIMARY KEY REFERENCES recipes(id) ON DELETE CASCADE,
+                jpeg BLOB NOT NULL,
+                alt TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS session_imports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,12 +111,27 @@ def _init_db(db_path: str) -> None:
                 window_start INTEGER NOT NULL,
                 count INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS admin_sessions (
+                token_digest TEXT PRIMARY KEY,
+                browser_id TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS admin_sessions_expiry ON admin_sessions(expires_at);
+            CREATE INDEX IF NOT EXISTS admin_sessions_browser ON admin_sessions(browser_id);
             CREATE TABLE IF NOT EXISTS login_attempts (
                 remote_key TEXT PRIMARY KEY,
                 window_start INTEGER NOT NULL,
                 count INTEGER NOT NULL
             );
         """)
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(recipes)")}
+        for column, definition in (
+            ("science", "TEXT NOT NULL DEFAULT ''"), ("author", "TEXT NOT NULL DEFAULT ''"),
+            ("total_minutes", "INTEGER"), ("servings", "INTEGER")
+        ):
+            if column not in columns:
+                db.execute(f"ALTER TABLE recipes ADD COLUMN {column} {definition}")
 
 
 def _public_ip_for(host: str, port: int) -> str:
@@ -329,6 +373,10 @@ def _validate_recipe_fields(data: object, include_source: bool = True) -> dict:
 
     title = bounded_text(data.get("title"), "Recipe title (maximum 100 characters)", 100)
     description = bounded_text(data.get("description", ""), "Description (maximum 500 characters)", 500, required=False)
+    raw_science = data.get("science", "")
+    if not isinstance(raw_science, str) or len(raw_science) > 5000:
+        raise ValueError("Food science notes must be text of no more than 5,000 characters.")
+    science = "\n".join(line.rstrip() for line in raw_science.splitlines()).strip()
     ingredients, steps = data.get("ingredients"), data.get("steps")
     if not isinstance(ingredients, list) or not 1 <= len(ingredients) <= 50:
         raise ValueError("Add between 1 and 50 ingredients.")
@@ -358,15 +406,73 @@ def _validate_recipe_fields(data: object, include_source: bool = True) -> dict:
             except ValueError as exc:
                 raise ValueError("Source URL must be a valid http or https link without credentials, on a standard port.") from exc
             source = source_value.strip()
-    return {"title": title, "description": description, "ingredients": clean_ingredients, "steps": clean_steps, "source_url": source}
+    def optional_int(key: str, label: str, upper: int) -> int | None:
+        value = data.get(key)
+        if value is None or value == "":
+            return None
+        if type(value) is not int or not 1 <= value <= upper:
+            raise ValueError(f"{label} must be a whole number from 1 to {upper}.")
+        return value
+
+    return {
+        "title": title, "description": description, "ingredients": clean_ingredients,
+        "steps": clean_steps, "source_url": source, "science": science,
+        "author": bounded_text(data.get("author", ""), "Author", 80, required=False),
+        "total_minutes": optional_int("total_minutes", "Total time in minutes", 1440),
+        "servings": optional_int("servings", "Servings", 100),
+        "photo_alt": (None if "photo_alt" not in data else
+                      bounded_text(data["photo_alt"], "Photo description", 240, required=False)),
+    }
+
+
+_RECIPE_SELECT = """SELECT recipes.*, (SELECT alt FROM recipe_photos
+                    WHERE recipe_id=recipes.id) AS photo_description FROM recipes"""
+
+
+def _recipe_path(recipe_id: int, title: str) -> str:
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_title).strip("-")[:70].rstrip("-") or "recipe"
+    return f"/recipes/{recipe_id}/{slug}"
 
 
 def _recipe_public(row: sqlite3.Row) -> dict:
+    photo_alt = row["photo_description"] if "photo_description" in row.keys() else None
     return {
         "id": row["id"], "title": row["title"], "description": row["description"],
         "ingredients": json.loads(row["ingredients_json"]), "steps": json.loads(row["steps_json"]),
-        "source_url": row["source_url"], "created_at": row["created_at"],
+        "source_url": row["source_url"], "created_at": row["created_at"], "science": row["science"],
+        "author": row["author"], "total_minutes": row["total_minutes"], "servings": row["servings"],
+        "url": _recipe_path(row["id"], row["title"]),
+        "photo_url": f"/recipe-photos/{row['id']}.jpg" if photo_alt is not None else "",
+        "photo_alt": photo_alt or "",
     }
+
+
+def _normalise_photo(upload) -> bytes | None:
+    if upload is None or not upload.filename:
+        return None
+    data = upload.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise ValueError("Keep the photo under 5 MB.")
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as opened:
+            if opened.width * opened.height > MAX_PHOTO_PIXELS:
+                raise ValueError("Use a photo of at most 30 megapixels.")
+            if getattr(opened, "is_animated", False):
+                raise ValueError("Upload a still photo, not an animation.")
+            img = ImageOps.exif_transpose(opened)
+            img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            if "A" in img.getbands() or "transparency" in img.info:
+                rgba = img.convert("RGBA")
+                base = Image.new("RGB", rgba.size, color="#ffffff")
+                base.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                base = img.convert("RGB")
+            out = io.BytesIO()
+            base.save(out, "JPEG", quality=88, optimize=True)
+            return out.getvalue()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError) as exc:
+        raise ValueError("Upload a valid JPEG, PNG, or WebP photo.") from exc
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -386,6 +492,7 @@ def create_app(config: dict | None = None) -> Flask:
         STATIC_DIR=os.environ.get("BAEL_STATIC_DIR", str(BASE_DIR / "static")),
         ADMIN_PASSWORD=os.environ.get("BAEL_ADMIN_PASSWORD"),
         ADMIN_PASSWORD_HASH=os.environ.get("BAEL_ADMIN_PASSWORD_HASH"),
+        VIRO_API_KEY=(os.environ.get("VIRO_API_KEY") or "").strip(),
         TRUSTED_PROXY_HOPS=proxy_hops,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SECURE=os.environ.get("BAEL_COOKIE_SECURE", "1").lower() not in ("0", "false", "no"),
@@ -417,6 +524,7 @@ def create_app(config: dict | None = None) -> Flask:
         return session["sid"], session["csrf"]
 
     def json_body() -> dict:
+        request.max_content_length = MAX_REQUEST_BYTES
         if not request.is_json:
             raise ValueError("Send a JSON request body with Content-Type: application/json.")
         data = request.get_json(silent=True)
@@ -430,21 +538,64 @@ def create_app(config: dict | None = None) -> Flask:
         return isinstance(expected, str) and isinstance(supplied, str) and hmac.compare_digest(expected, supplied)
 
     def is_admin() -> bool:
-        return bool(session.get("admin") is True)
+        token, sid = session.get("admin_token"), session.get("sid")
+        if not isinstance(token, str) or not isinstance(sid, str):
+            return False
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with db_conn() as db:
+            return db.execute(
+                "SELECT 1 FROM admin_sessions WHERE token_digest=? AND browser_id=? AND expires_at>?",
+                (digest, sid, _utc_now()),
+            ).fetchone() is not None
+
+    def revoke_current_admin_session() -> None:
+        token = session.get("admin_token")
+        if isinstance(token, str):
+            with db_conn() as db:
+                db.execute("DELETE FROM admin_sessions WHERE token_digest=?",
+                           (hashlib.sha256(token.encode()).hexdigest(),))
+
+    def write_data() -> tuple[dict, object | None]:
+        if request.mimetype != "multipart/form-data":
+            return json_body(), None
+        if not is_admin():
+            abort(401)
+        request.max_content_length = MAX_PHOTO_BYTES + 128 * 1024
+        request.max_form_memory_size = MAX_REQUEST_BYTES + 128 * 1024
+        request.max_form_parts = 4
+        raw = request.form.get("recipe", "")
+        if len(raw.encode()) > MAX_REQUEST_BYTES:
+            raise ValueError("Recipe data is too large (maximum 32 KB).")
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError("Send valid recipe data.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Send recipe details as an object.")
+        return data, request.files.get("photo")
+
+    @app.errorhandler(401)
+    def sign_in_required(_error):
+        return jsonify(error="Admin sign-in is required."), 401
 
     @app.after_request
     def security_headers(response):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
-        if request.path.startswith("/api/"):
+        response.headers.setdefault("Content-Security-Policy",
+                                    "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
+        if request.path.startswith(("/api/", "/my-recipes/", "/admin/")) or request.path == "/healthz":
             response.headers["Cache-Control"] = "no-store"
+        if request.path.startswith("/my-recipes/"):
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Robots-Tag"] = "noindex"
         return response
 
     @app.errorhandler(413)
     def too_large(_error):
-        return jsonify(error="Request body is too large (maximum 32 KB)."), 413
+        limit = "5 MB photo limit" if request.mimetype == "multipart/form-data" else "32 KB maximum"
+        return jsonify(error=f"Request body is too large ({limit})."), 413
 
     @app.errorhandler(404)
     def not_found(_error):
@@ -452,20 +603,180 @@ def create_app(config: dict | None = None) -> Flask:
             return jsonify(error="Not found."), 404
         return "Not found", 404
 
+    @app.get("/healthz")
+    def health():
+        try:
+            with db_conn() as db:
+                db.execute("SELECT id FROM recipes LIMIT 1").fetchone()
+        except sqlite3.Error:
+            return jsonify(status="unavailable"), 503
+        return jsonify(status="ok")
+
     @app.get("/")
     def index():
+        with db_conn() as db:
+            featured = db.execute(_RECIPE_SELECT + """
+                WHERE EXISTS (SELECT 1 FROM recipe_photos WHERE recipe_id=recipes.id)
+                ORDER BY created_at DESC, id DESC LIMIT 1
+            """).fetchone()
+        return render_template("landing.html", featured=_recipe_public(featured) if featured else None)
+
+    @app.get("/recipes")
+    def collection_page():
         return send_from_directory(app.config["STATIC_DIR"], "index.html")
+
+    @app.get("/assets/<path:filename>")
+    def asset(filename: str):
+        if filename not in {"bael.css", "home.js", "recipe.js", "landing.css", "landing.js", "bael-mark.svg", "study.css", "study-quiz.js",
+                            "study-admin.js", "revision.css", "revision.js"}:
+            abort(404)
+        return send_from_directory(app.config["STATIC_DIR"], filename)
+
+    @app.get("/recipes/<int:recipe_id>")
+    @app.get("/recipes/<int:recipe_id>/<slug>")
+    def recipe_page(recipe_id: int, slug: str | None = None):
+        with db_conn() as db:
+            row = db.execute(_RECIPE_SELECT + " WHERE id=?", (recipe_id,)).fetchone()
+            published = db.execute("SELECT payload, source_digest FROM study_packs WHERE recipe_id=? AND state='published'",
+                                   (recipe_id,)).fetchone() if row else None
+        if row is None:
+            return render_template("not-found.html"), 404
+        recipe = _recipe_public(row)
+        if request.path != recipe["url"]:
+            return redirect(recipe["url"], code=302)
+        study = json.loads(published["payload"]) if published and published["source_digest"] == source_digest(row["title"], row["science"]) else None
+        return render_template("recipe.html", recipe=recipe, private=False, demo=False, study=study)
+
+    @app.get("/revision")
+    def revision_page():
+        with db_conn() as db:
+            rows = db.execute("""SELECT r.id,r.title,r.science,s.source_digest,s.payload
+                                 FROM study_packs s JOIN recipes r ON r.id=s.recipe_id
+                                 WHERE s.state='published' ORDER BY r.title COLLATE NOCASE, r.id""").fetchall()
+        lessons = []
+        for row in rows:
+            if row["source_digest"] == source_digest(row["title"], row["science"]):
+                pack = json.loads(row["payload"])
+                lessons.append({"title": row["title"], "url": _recipe_path(row["id"], row["title"]),
+                                "cards": pack["cards"], "takeaways": pack["takeaways"]})
+        return render_template("revision.html", lessons=lessons)
+
+    @app.get("/admin/study/<int:recipe_id>")
+    def study_editor(recipe_id):
+        if not is_admin():
+            return redirect("/recipes#adminPanel")
+        with db_conn() as db:
+            recipe = db.execute("SELECT id,title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            if not recipe:
+                abort(404)
+            packs = {r["state"]: r for r in db.execute(
+                "SELECT * FROM study_packs WHERE recipe_id=? AND source_digest=?",
+                (recipe_id, source_digest(recipe["title"], recipe["science"])))}
+        draft = packs.get("draft")
+        return render_template("study-admin.html", recipe=recipe, ready=bool(app.config["VIRO_API_KEY"]),
+                               draft=json.loads(draft["payload"]) if draft else None,
+                               draft_version=draft["version"] if draft else "", published="published" in packs,
+                               recipe_url=_recipe_path(recipe_id, recipe["title"]), csrf=ensure_session()[1])
+
+    @app.post("/api/recipes/<int:recipe_id>/study/<action>")
+    def study_action(recipe_id, action):
+        if not is_admin():
+            abort(401)
+        try:
+            data = json_body()
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        if not check_csrf(data):
+            return jsonify(error="Refresh this page and try again."), 400
+        if action not in {"generate", "publish", "unpublish"}:
+            abort(404)
+        with db_conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            recipe = db.execute("SELECT title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            if not recipe:
+                abort(404)
+            digest = source_digest(recipe["title"], recipe["science"])
+            if action == "unpublish":
+                db.execute("DELETE FROM study_packs WHERE recipe_id=? AND state='published'", (recipe_id,))
+                return jsonify(ok=True)
+            if action == "publish":
+                version = data.get("version")
+                if not isinstance(version, str):
+                    return jsonify(error="This draft is no longer current. Refresh the page."), 409
+                draft = db.execute("""SELECT version,payload FROM study_packs WHERE recipe_id=?
+                                      AND state='draft' AND source_digest=? AND version=?""",
+                                   (recipe_id, digest, version)).fetchone()
+                if not draft:
+                    return jsonify(error="This draft is no longer current. Refresh the page."), 409
+                db.execute("""INSERT INTO study_packs VALUES (?,'published',?,?,?)
+                              ON CONFLICT(recipe_id,state) DO UPDATE SET source_digest=excluded.source_digest,
+                              version=excluded.version,payload=excluded.payload""",
+                           (recipe_id, digest, version, draft["payload"]))
+                db.execute("DELETE FROM study_packs WHERE recipe_id=? AND state='draft'", (recipe_id,))
+                return jsonify(ok=True)
+            key = app.config["VIRO_API_KEY"]
+            if not key:
+                return jsonify(error="Set VIRO_API_KEY on the server and restart Bael before generating."), 503
+            if len(recipe["science"].strip()) < 70:
+                return jsonify(error="Save at least 70 characters of useful science notes before generating."), 422
+            now = _utc_now()
+            db.execute("DELETE FROM study_generation_attempts WHERE created_at<=?", (now - 3600,))
+            attempts = db.execute("SELECT COUNT(*) AS n, MAX(created_at) AS latest FROM study_generation_attempts").fetchone()
+            if attempts["n"] >= 20 or (attempts["latest"] is not None and now - attempts["latest"] < 20):
+                return jsonify(error="Please wait between generations. The limit is 20 requests per hour."), 429
+            db.execute("INSERT INTO study_generation_attempts(created_at) VALUES (?)", (now,))
+        try:
+            pack = generate_pack(key, recipe["title"], recipe["science"])
+        except StudyError as exc:
+            return jsonify(error=str(exc)), 502
+        if not is_admin():
+            abort(401)
+        with db_conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            if not current or source_digest(current["title"], current["science"]) != digest:
+                return jsonify(error="The recipe changed while Viro was working. Generate again from the latest notes."), 409
+            db.execute("""INSERT INTO study_packs VALUES (?,'draft',?,?,?)
+                          ON CONFLICT(recipe_id,state) DO UPDATE SET source_digest=excluded.source_digest,
+                          version=excluded.version,payload=excluded.payload""",
+                       (recipe_id, digest, secrets.token_urlsafe(16), json.dumps(pack, ensure_ascii=False)))
+        return jsonify(ok=True)
+
+    @app.get("/recipe-photos/<int:recipe_id>.jpg")
+    def recipe_photo(recipe_id: int):
+        with db_conn() as db:
+            row = db.execute("SELECT jpeg FROM recipe_photos WHERE recipe_id=?", (recipe_id,)).fetchone()
+        if row is None:
+            abort(404)
+        jpeg = row["jpeg"]
+        return send_file(io.BytesIO(jpeg), mimetype="image/jpeg", max_age=0,
+                         etag=hashlib.sha256(jpeg).hexdigest())
+
+    @app.get("/my-recipes/<int:import_id>")
+    def imported_recipe_page(import_id: int):
+        sid = session.get("sid")
+        if not sid:
+            return render_template("not-found.html"), 404
+        with db_conn() as db:
+            row = db.execute(
+                "SELECT recipe_json FROM session_imports WHERE id=? AND session_id=? AND created_at>=?",
+                (import_id, sid, _utc_now() - SESSION_IMPORT_TTL)
+            ).fetchone()
+        if row is None:
+            return render_template("not-found.html"), 404
+        recipe = {**json.loads(row["recipe_json"]), "id": import_id}
+        return render_template("recipe.html", recipe=recipe, private=True, demo=False), 200, {"Cache-Control": "private, no-store"}
 
     @app.get("/api/recipes")
     def list_recipes():
         with db_conn() as db:
-            rows = db.execute("SELECT * FROM recipes ORDER BY created_at DESC, id DESC").fetchall()
+            rows = db.execute(_RECIPE_SELECT + " ORDER BY created_at DESC, id DESC").fetchall()
         return jsonify(recipes=[_recipe_public(r) for r in rows])
 
     @app.get("/api/recipes/<int:recipe_id>")
     def get_recipe(recipe_id: int):
         with db_conn() as db:
-            row = db.execute("SELECT * FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            row = db.execute(_RECIPE_SELECT + " WHERE id=?", (recipe_id,)).fetchone()
         if row is None:
             return jsonify(error="Recipe not found."), 404
         return jsonify(recipe=_recipe_public(row))
@@ -512,14 +823,18 @@ def create_app(config: dict | None = None) -> Flask:
                     db.execute("INSERT OR REPLACE INTO login_attempts(remote_key,window_start,count) VALUES(?,?,1)", (remote_key, now))
                 return jsonify(error="Incorrect password."), 401
             db.execute("DELETE FROM login_attempts WHERE remote_key=?", (remote_key,))
-        # Keep this browser's private imports while rotating the CSRF token.
-        # The signed cookie itself receives the new admin state; old cookies do not.
+        # Preserve the private recipe box while issuing a revocable admin session.
         old_sid = session.get("sid")
         session.clear()
         if old_sid:
             session["sid"] = old_sid
-        ensure_session()
-        session["admin"] = True
+        sid, _csrf = ensure_session()
+        token = secrets.token_urlsafe(32)
+        with db_conn() as db:
+            db.execute("DELETE FROM admin_sessions WHERE expires_at<=? OR browser_id=?", (now, sid))
+            db.execute("INSERT INTO admin_sessions(token_digest,browser_id,expires_at) VALUES(?,?,?)",
+                       (hashlib.sha256(token.encode()).hexdigest(), sid, now + ADMIN_SESSION_TTL))
+        session["admin_token"] = token
         return jsonify(authenticated=True, csrf=session["csrf"])
 
     @app.post("/api/logout")
@@ -530,6 +845,7 @@ def create_app(config: dict | None = None) -> Flask:
             return jsonify(error=str(exc)), 400
         if not check_csrf(data):
             return jsonify(error="Your security token is missing or expired. Refresh and try again."), 400
+        revoke_current_admin_session()
         old_sid = session.get("sid")
         session.clear()
         if old_sid:
@@ -587,8 +903,8 @@ def create_app(config: dict | None = None) -> Flask:
                 count = db.execute("SELECT COUNT(*) FROM session_imports WHERE session_id=? AND created_at>=?", (sid, now - SESSION_IMPORT_TTL)).fetchone()[0]
                 if count >= SESSION_IMPORT_LIMIT:
                     return jsonify(error="This browser session has reached its 50 saved imports. Start a new session to continue."), 429
-                db.execute("INSERT INTO session_imports(session_id,recipe_json,created_at) VALUES(?,?,?)", (sid, json.dumps(recipe, ensure_ascii=False), now))
-            return jsonify(recipe=recipe), 200
+                cur = db.execute("INSERT INTO session_imports(session_id,recipe_json,created_at) VALUES(?,?,?)", (sid, json.dumps(recipe, ensure_ascii=False), now))
+            return jsonify(recipe={**recipe, "id": cur.lastrowid}), 200
         except ValueError as exc:
             return jsonify(error=str(exc)), 422
 
@@ -599,13 +915,14 @@ def create_app(config: dict | None = None) -> Flask:
             return jsonify(recipes=[])
         cutoff = _utc_now() - SESSION_IMPORT_TTL
         with db_conn() as db:
-            rows = db.execute("SELECT recipe_json FROM session_imports WHERE session_id=? AND created_at>=? ORDER BY id DESC", (sid, cutoff)).fetchall()
-        return jsonify(recipes=[json.loads(r["recipe_json"]) for r in rows])
+            rows = db.execute("SELECT id, recipe_json FROM session_imports WHERE session_id=? AND created_at>=? ORDER BY id DESC", (sid, cutoff)).fetchall()
+        return jsonify(recipes=[{**json.loads(r["recipe_json"]), "id": r["id"]} for r in rows])
 
     @app.post("/api/recipes")
-    def publish_recipe():
+    @app.put("/api/recipes/<int:recipe_id>")
+    def write_recipe(recipe_id: int | None = None):
         try:
-            data = json_body()
+            data, upload = write_data()
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         if not check_csrf(data):
@@ -614,15 +931,50 @@ def create_app(config: dict | None = None) -> Flask:
             return jsonify(error="Admin sign-in is required."), 401
         try:
             recipe = _validate_recipe_fields(data)
+            photo = _normalise_photo(upload)
+            remove_photo = data.get("remove_photo", False)
+            if type(remove_photo) is not bool or (remove_photo and photo is not None):
+                raise ValueError("Choose either replacing or removing the photo, not both.")
         except ValueError as exc:
             return jsonify(error=str(exc)), 422
-        created_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        values = (
+            recipe["title"], recipe["description"], json.dumps(recipe["ingredients"], ensure_ascii=False),
+            json.dumps(recipe["steps"], ensure_ascii=False), recipe["source_url"], recipe["science"],
+            recipe["author"], recipe["total_minutes"], recipe["servings"],
+        )
+        created = recipe_id is None
         with db_conn() as db:
-            cur = db.execute("INSERT INTO recipes(title,description,ingredients_json,steps_json,source_url,created_at) VALUES(?,?,?,?,?,?)", (
-                recipe["title"], recipe["description"], json.dumps(recipe["ingredients"], ensure_ascii=False), json.dumps(recipe["steps"], ensure_ascii=False), recipe["source_url"], created_at,
-            ))
-            row = db.execute("SELECT * FROM recipes WHERE id=?", (cur.lastrowid,)).fetchone()
-        return jsonify(recipe=_recipe_public(row)), 201
+            if created:
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+                cur = db.execute(
+                    """INSERT INTO recipes(title,description,ingredients_json,steps_json,source_url,science,
+                              author,total_minutes,servings,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)""", (*values, now)
+                )
+                recipe_id = cur.lastrowid
+            else:
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute("SELECT title,science FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+                if previous and (previous["title"], previous["science"]) != (recipe["title"], recipe["science"]):
+                    db.execute("DELETE FROM study_packs WHERE recipe_id=?", (recipe_id,))
+                cur = db.execute(
+                    """UPDATE recipes SET title=?,description=?,ingredients_json=?,steps_json=?,source_url=?,
+                               science=?,author=?,total_minutes=?,servings=? WHERE id=?""", (*values, recipe_id)
+                )
+                if not cur.rowcount:
+                    return jsonify(error="Recipe not found."), 404
+            alt = recipe["photo_alt"] or recipe["title"]
+            if remove_photo:
+                db.execute("DELETE FROM recipe_photos WHERE recipe_id=?", (recipe_id,))
+            elif photo is not None:
+                db.execute(
+                    """INSERT INTO recipe_photos(recipe_id,jpeg,alt) VALUES(?,?,?)
+                       ON CONFLICT(recipe_id) DO UPDATE SET jpeg=excluded.jpeg, alt=excluded.alt""",
+                    (recipe_id, photo, alt)
+                )
+            elif recipe["photo_alt"] is not None:
+                db.execute("UPDATE recipe_photos SET alt=? WHERE recipe_id=?", (alt, recipe_id))
+            row = db.execute(_RECIPE_SELECT + " WHERE id=?", (recipe_id,)).fetchone()
+        return jsonify(recipe=_recipe_public(row)), 201 if created else 200
 
     @app.delete("/api/recipes/<int:recipe_id>")
     def delete_recipe(recipe_id: int):

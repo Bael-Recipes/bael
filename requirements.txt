@@ -1,4 +1,3 @@
-Flask>=3.0,<4.0
-# Production WSGI server; terminate HTTPS at a correctly configured reverse proxy.
+Flask>=3.1,<4.0
 gunicorn>=22.0,<24.0
-pytest>=8.0,<9.0
+Pillow>=12,<13
